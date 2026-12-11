@@ -152,7 +152,11 @@ service cloud.firestore {
     match /users/{uid} {
       allow get: if (isSignedIn() && request.auth.uid == uid) || isManagement();
       allow list: if isManagement();
-      allow create, update, delete: if isAdmin();
+      allow update: if isAdmin()
+        && resource.data.active == true
+        && !resource.data.get("deletionPending", false)
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(["assignedWorkIds", "assignedTeamIds", "lastLoginAt", "updatedAt"]);
     }
 
     match /obras/{obraId} {

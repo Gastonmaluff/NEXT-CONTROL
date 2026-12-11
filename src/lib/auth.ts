@@ -44,7 +44,8 @@ export async function sendPasswordReset(email: string): Promise<void> {
     throw new Error("Firebase Auth todavia no esta configurado.");
   }
 
-  await sendPasswordResetEmail(firebaseAuth, email);
+  firebaseAuth.languageCode = "es";
+  await sendPasswordResetEmail(firebaseAuth, email.trim().toLowerCase());
 }
 
 export async function getCurrentUserProfile(): Promise<SystemUser | null> {

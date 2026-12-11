@@ -1,13 +1,13 @@
+import { doc, onSnapshot } from "firebase/firestore";
 import { createContext, ReactNode, useContext, useEffect, useMemo, useState } from "react";
 import type { User } from "firebase/auth";
 import {
-  getCurrentUserProfile,
   sendPasswordReset,
   signInWithEmail,
   signOutUser,
   subscribeToAuthState
 } from "../lib/auth";
-import { isFirebaseConfigured } from "../lib/firebase";
+import { firestoreDb, isFirebaseConfigured } from "../lib/firebase";
 import type { SystemUser } from "../types";
 
 type AuthContextValue = {
@@ -44,35 +44,44 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const demoAllowed = !import.meta.env.PROD || !firebaseReady;
 
   useEffect(() => {
-    const unsubscribe = subscribeToAuthState(async (user) => {
-      const demoSession = localStorage.getItem("next-control-demo-session") === "true";
+    let stopProfile: (() => void) | undefined;
+    const stopAuth = subscribeToAuthState(user => {
+      stopProfile?.();
+      stopProfile = undefined;
+      setAuthUser(user);
 
-      if (!user) {
-        setAuthUser(null);
+      if (!user || !firestoreDb) {
+        const demoSession = localStorage.getItem("next-control-demo-session") === "true";
         setProfile(demoSession && demoAllowed ? demoProfile : null);
         setLoading(false);
         return;
       }
 
-      setAuthUser(user);
-      let userProfile: SystemUser | null = null;
-      try {
-        userProfile = await getCurrentUserProfile();
-      } catch (error) {
+      setProfile(null);
+      setLoading(true);
+      let hadProfile = false;
+      stopProfile = onSnapshot(doc(firestoreDb, "users", user.uid), snapshot => {
+        const current = snapshot.exists() ? { ...snapshot.data(), uid: snapshot.id } as SystemUser : null;
+        if (current?.active === false || (!current && hadProfile && !snapshot.metadata.fromCache)) {
+          setProfile(null);
+          setLoading(false);
+          void signOutUser().catch(console.error);
+          return;
+        }
+        hadProfile ||= Boolean(current);
+        setProfile(current);
+        setLoading(false);
+      }, error => {
         console.error("No se pudo cargar el perfil del usuario autenticado.", error);
-      }
-
-      if (userProfile?.active === false) {
-        await signOutUser();
-        setAuthUser(null);
         setProfile(null);
-      } else {
-        setProfile(userProfile);
-      }
-      setLoading(false);
+        setLoading(false);
+      });
     });
 
-    return unsubscribe;
+    return () => {
+      stopAuth();
+      stopProfile?.();
+    };
   }, [demoAllowed]);
 
   const value = useMemo<AuthContextValue>(() => ({

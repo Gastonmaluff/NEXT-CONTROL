@@ -88,6 +88,7 @@ export type Proveedor = {
 };
 
 export type SystemUser = {
+  deletionPending?: boolean;
   uid: string;
   nombre: string;
   email: string;
