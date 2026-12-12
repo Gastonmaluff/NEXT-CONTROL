@@ -677,13 +677,13 @@ function ChequeRow({
 }) {
   return (
     <tr className={`${rowTone(cheque)} border-b border-slate-100 text-next-text`}>
-      <td className="whitespace-nowrap font-bold">{formatDisplayDate(cheque.fechaEmisionCheque)}</td>
+      <td className="whitespace-nowrap font-normal text-next-muted">{formatDisplayDate(cheque.fechaEmisionCheque)}</td>
       <td className="whitespace-nowrap font-black">{cheque.numeroCheque || "Sin número"}</td>
-      <td className="whitespace-nowrap font-bold">{formatDisplayDate(getChequeDueDate(cheque))}</td>
+      <td className="whitespace-nowrap text-base font-black text-next-navy">{formatDisplayDate(getChequeDueDate(cheque))}</td>
       <td className="min-w-32">
         <DueLabel cheque={cheque} />
       </td>
-      <td className="whitespace-nowrap capitalize">{getWeekdayName(getChequeDueDate(cheque))}</td>
+      <td className="whitespace-nowrap font-bold">{getWeekdayLabel(getChequeDueDate(cheque))}</td>
       <td className="whitespace-nowrap text-right font-black">{formatCurrencyPYG(cheque.monto)}</td>
       <td className="max-w-56 truncate font-semibold" title={cheque.terceroNombre}>{cheque.terceroNombre}</td>
       <td><StatusBadge label={displayState(cheque)} status={statusBadge(cheque)} /></td>
@@ -720,13 +720,14 @@ function ChequeCard({
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <h3 className="mt-1 truncate text-base font-black text-next-text">{cheque.terceroNombre}</h3>
-          <p className="mt-1 text-sm font-semibold text-next-muted">{activeTab === "emitido" ? "Débito" : "Cobro"} previsto: {getWeekdayName(getChequeDueDate(cheque))} {formatDisplayDate(getChequeDueDate(cheque))}</p>
+          <p className="mt-1 text-xs font-semibold text-next-muted">{activeTab === "emitido" ? "Débito" : "Cobro"} previsto</p>
+          <p className="text-base font-black text-next-navy">{getWeekdayLabel(getChequeDueDate(cheque))} {formatDisplayDate(getChequeDueDate(cheque))}</p>
         </div>
         <p className="whitespace-nowrap text-right text-base font-bold text-next-text">{formatCurrencyPYG(cheque.monto)}</p>
       </div>
       <div className="mt-3 grid gap-2 text-sm">
         <MobileLine label="Banco" value={cheque.bancoCheque || "Sin identificar"} />
-        <MobileLine label="Emisión" value={formatDisplayDate(cheque.fechaEmisionCheque)} />
+        <MobileLine label="Emisión" value={<span className="font-normal text-next-muted">{formatDisplayDate(cheque.fechaEmisionCheque)}</span>} />
         <MobileLine label={isChequeClosed(cheque) ? "Estado" : "Vencimiento"} value={<DueLabel cheque={cheque} />} />
       </div>
       <div className="mt-3">
@@ -955,7 +956,7 @@ function ManualChequeModal({
             {form.datosFisicos.modalidad !== "vista" ? <Field label="Fecha de cobro / vencimiento">
               <input className="field" type="date" value={form.fechaCobroCheque} onChange={(event) => setForm({ ...form, fechaCobroCheque: event.target.value })} />
             </Field> : null}
-            {form.fechaCobroCheque && bankingDate(form.fechaCobroCheque) !== form.fechaCobroCheque ? <p className="text-xs font-semibold text-next-muted">Fecha operativa: lunes {formatDisplayDate(bankingDate(form.fechaCobroCheque))}. Se conserva la fecha del cheque.</p> : null}
+            {form.fechaCobroCheque && bankingDate(form.fechaCobroCheque) !== form.fechaCobroCheque ? <p className="text-xs font-semibold text-next-muted">Fecha operativa: {getWeekdayLabel(bankingDate(form.fechaCobroCheque))} {formatDisplayDate(bankingDate(form.fechaCobroCheque))}. Se conserva la fecha del cheque.</p> : null}
             <button className="text-left text-sm font-bold text-next-blue" type="button" onClick={() => setAdvanced(!advanced)} aria-expanded={advanced}>{advanced ? "Ocultar detalles" : "Más detalles"}</button>
             {advanced ? <ChequePhysicalFields value={form.datosFisicos} onChange={(datosFisicos) => setForm({ ...form, datosFisicos })} presentation={form.fechaPresentacionCheque} onPresentation={(fechaPresentacionCheque) => setForm({ ...form, fechaPresentacionCheque })} /> : null}
             {advanced ? <label className="block text-[11px] font-black uppercase text-next-muted sm:col-span-2">
@@ -1021,10 +1022,10 @@ function ChequeDetailModal({
         </div>
         <div className="grid gap-3 sm:grid-cols-2">
           <DetailItem label="Monto" value={formatCurrencyPYG(cheque.monto)} />
+          <DetailItem label={cheque.tipo === "emitido" ? "Débito previsto" : "Cobro previsto"} value={`${getWeekdayLabel(getChequeDueDate(cheque))} ${formatDisplayDate(getChequeDueDate(cheque))}`.trim()} emphasis="primary" />
           <DetailItem label="Vencimiento" value={getDueAlert(cheque).text} />
-          <DetailItem label="Fecha expedicion" value={formatDisplayDate(cheque.fechaEmisionCheque)} />
+          <DetailItem label="Fecha de emisión" value={formatDisplayDate(cheque.fechaEmisionCheque)} emphasis="secondary" />
           <DetailItem label="Fecha del cheque" value={formatDisplayDate(getChequeOriginalDate(cheque))} />
-          <DetailItem label="Fecha prevista" value={formatDisplayDate(getChequeDueDate(cheque))} />
           {(cheque.estado === "cobrado" || cheque.estado === "debitado") && <DetailItem label={cheque.tipo === "recibido" ? "Fecha real de cobro" : "Fecha real de pago"} value={cheque.tipo === "recibido" ? formatDisplayDate(cheque.fechaRealCobro || "") : formatDisplayDate(cheque.fechaRealPago || "")} />}
           <DetailItem label="Banco" value={cheque.bancoCheque || ""} />
           <DetailItem label={cheque.tipo === "emitido" ? "Beneficiario" : "Cliente / Pagador"} value={cheque.terceroNombre} />
@@ -1248,11 +1249,11 @@ function Field({ children, label }: { children: ReactNode; label: string }) {
   );
 }
 
-function DetailItem({ label, value }: { label: string; value: string }) {
+function DetailItem({ label, value, emphasis }: { label: string; value: string; emphasis?: "primary" | "secondary" }) {
   return (
     <div className="rounded-md bg-next-bg p-3">
       <p className="text-xs font-black uppercase text-next-muted">{label}</p>
-      <p className="mt-1 break-words text-sm font-black text-next-text">{value}</p>
+      <p className={`mt-1 break-words ${emphasis === "primary" ? "text-base font-black text-next-navy" : emphasis === "secondary" ? "text-sm font-normal text-next-muted" : "text-sm font-black text-next-text"}`}>{value}</p>
     </div>
   );
 }
@@ -1493,7 +1494,7 @@ function buildExportRow(cheque: Cheque, tab: ActiveTab): Record<string, string |
     "Fecha vencimiento": formatDisplayDate(getChequeOriginalDate(cheque)),
     "Fecha prevista": formatDisplayDate(getChequeDueDate(cheque)),
     Faltan: getDueAlert(cheque).text,
-    Dia: getWeekdayName(getChequeDueDate(cheque)),
+    Dia: getWeekdayLabel(getChequeDueDate(cheque)),
     Monto: cheque.monto,
     [tab === "emitido" ? "Beneficiario" : "Cliente / Pagador"]: cheque.terceroNombre,
     Descripcion: getChequeDescription(cheque),
@@ -1546,6 +1547,10 @@ function formatDisplayDate(input: string) {
 function getWeekdayName(input: string) {
   if (!input) return "";
   return parseInputDate(input.slice(0, 10)).toLocaleDateString("es-PY", { weekday: "long" }).toLowerCase();
+}
+
+function getWeekdayLabel(input: string) {
+  return getWeekdayName(input).toLocaleUpperCase("es-PY");
 }
 
 const paraguayDate = new Intl.DateTimeFormat("en", {
