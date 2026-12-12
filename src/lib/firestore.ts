@@ -179,6 +179,50 @@ async function getCollectionByWork<T extends { id: string }>(
   }
 }
 
+// Firestore accepts up to 30 comparisons in an "in" query. Keep this bounded
+// to the visible works rather than loading the entire financial collection.
+async function getControlRowsByWork<T extends { id: string; obraId: string }>(
+  name: "cobros" | "movimientosFinancieros",
+  obraIds: readonly string[],
+  order?: (left: T, right: T) => number
+): Promise<T[]> {
+  const ids = [...new Set(obraIds)];
+  if (!ids.length) return [];
+
+  let rows: T[];
+  if (!shouldUseFirebase() || !firestoreDb) {
+    rows = getStoredData()[name] as unknown as T[];
+  } else {
+    const database = firestoreDb;
+    try {
+      const groups = Array.from({ length: Math.ceil(ids.length / 30) }, (_, i) => ids.slice(i * 30, i * 30 + 30));
+      const snapshots = await Promise.all(groups.map((group) =>
+        getDocs(query(collection(database, collections[name]), where("obraId", "in", group)))
+      ));
+      rows = snapshots.flatMap((snapshot) => snapshot.docs.map((item) => ({ id: item.id, ...item.data() }) as T));
+    } catch (error) {
+      throw withError(error, `No se pudo leer ${collections[name]} para Control.`);
+    }
+  }
+
+  const byWork = new Map(ids.map((id) => [id, [] as T[]]));
+  for (const row of rows) byWork.get(row.obraId)?.push(row);
+  return ids.flatMap((id) => {
+    const workRows = byWork.get(id)!;
+    return order ? workRows.sort(order) : workRows;
+  });
+}
+
+export async function getControlCobros(obraIds: readonly string[]): Promise<Cobro[]> {
+  if (!obraIds.length) return [];
+  if (shouldUseFirebase() && !canManageFinances((await getActiveProfile()).role)) return [];
+  return getControlRowsByWork<Cobro>("cobros", obraIds);
+}
+
+export function getControlMovements(obraIds: readonly string[]): Promise<FinancialMovement[]> {
+  return getControlRowsByWork<FinancialMovement>("movimientosFinancieros", obraIds, (a, b) => b.fecha.localeCompare(a.fecha));
+}
+
 async function createDocument<T extends { id: string }>(
   name: keyof typeof collections,
   data: Omit<T, "id">
