@@ -118,14 +118,23 @@ export default function ProjectControlPage() {
     setLoading(true);
     setError("");
     try {
-      const loadedObras = await getObras();
-      const [allRubrics, allReports, allMaterials, crews] = await Promise.all([
-        Promise.all(loadedObras.map((obra) => getProgressRubricsByWork(obra.id))).then((items) => items.flat()),
-        Promise.all(loadedObras.map((obra) => getProgressReportsByWork(obra.id))).then((items) => items.flat()),
-        Promise.all(loadedObras.map((obra) => getPendingMaterialsByWork(obra.id))).then((items) => items.flat()),
-        getCuadrillas()
+      const [overview, crews, tasks, workdays] = await Promise.all([
+        getObras().then(async (loadedObras) => {
+          const ids = loadedObras.map((obra) => obra.id);
+          const [allRubrics, allReports, allMaterials, activity, legacy] = await Promise.all([
+            Promise.all(ids.map(getProgressRubricsByWork)).then((items) => items.flat()),
+            Promise.all(ids.map(getProgressReportsByWork)).then((items) => items.flat()),
+            Promise.all(ids.map(getPendingMaterialsByWork)).then((items) => items.flat()),
+            obraId && ids.includes(obraId) ? getProgressActivityByWork(obraId) : Promise.resolve([]),
+            obraId && ids.includes(obraId) ? getActividadesByObra(obraId) : Promise.resolve([])
+          ]);
+          return { loadedObras, allRubrics, allReports, allMaterials, activity, legacy };
+        }),
+        getCuadrillas(),
+        getFieldTasks(),
+        getFieldWorkdays()
       ]);
-      const [tasks, workdays] = await Promise.all([getFieldTasks(), getFieldWorkdays()]);
+      const { loadedObras, allRubrics, allReports, allMaterials, activity, legacy } = overview;
       setObras(loadedObras);
       setRubrics(allRubrics);
       setReports(allReports);
@@ -134,14 +143,8 @@ export default function ProjectControlPage() {
       setFieldTasks(tasks);
       setFieldWorkdays(workdays);
 
-      if (obraId) {
-        const [activity, legacy] = await Promise.all([
-          getProgressActivityByWork(obraId),
-          getActividadesByObra(obraId)
-        ]);
-        setProgressActivity(activity);
-        setLegacyActivity(legacy);
-      }
+      setProgressActivity(activity);
+      setLegacyActivity(legacy);
     } catch (loadError) {
       setError(loadError instanceof Error ? loadError.message : "No se pudo cargar avance de obras.");
     } finally {

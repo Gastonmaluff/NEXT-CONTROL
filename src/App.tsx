@@ -1,25 +1,27 @@
-import InstallationLogisticsPanel from "./components/installations/InstallationLogisticsPanel";
 import { Navigate, Route, Routes } from "react-router-dom";
 import { lazy, Suspense, type ReactElement } from "react";
 import AppLayout from "./components/layout/AppLayout";
 import { AuthProvider, useAuth } from "./context/AuthContext";
 import { canManageFinancesForUser, canManageProductionOrders, canManageUsers, canViewModule, getOperationalPathByRole } from "./lib/roles";
-import AdminInstallationsPage from "./pages/AdminInstallationsPage";
-import ChequesPage from "./pages/ChequesPage";
-import CrmPage from "./pages/CrmPage";
-import DashboardPage from "./pages/DashboardPage";
-import FieldInstallationsPage from "./pages/FieldInstallationsPage";
-import FinancesPage from "./pages/FinancesPage";
 import LoginPage from "./pages/LoginPage";
 import PlaceholderPage from "./pages/PlaceholderPage";
-import ProductionPage from "./pages/ProductionPage";
-import FactoryProductionPage from "./pages/FactoryProductionPage";
-import ProjectControlPage from "./pages/ProjectControlPage";
-import SettingsPage from "./pages/SettingsPage";
-import SupervisorPage from "./pages/SupervisorPage";
-import SuppliersPage from "./pages/SuppliersPage";
-import TasksPage from "./pages/TasksPage";
-import UsersPage from "./pages/UsersPage";
+
+// Load a module only after opening its route.
+const AdminInstallationsPage = lazy(() => import("./pages/AdminInstallationsPage"));
+const ChequesPage = lazy(() => import("./pages/ChequesPage"));
+const CrmPage = lazy(() => import("./pages/CrmPage"));
+const DashboardPage = lazy(() => import("./pages/DashboardPage"));
+const FieldInstallationsPage = lazy(() => import("./pages/FieldInstallationsPage"));
+const FinancesPage = lazy(() => import("./pages/FinancesPage"));
+const ProductionPage = lazy(() => import("./pages/ProductionPage"));
+const FactoryProductionPage = lazy(() => import("./pages/FactoryProductionPage"));
+const ProjectControlPage = lazy(() => import("./pages/ProjectControlPage"));
+const SettingsPage = lazy(() => import("./pages/SettingsPage"));
+const SupervisorPage = lazy(() => import("./pages/SupervisorPage"));
+const SuppliersPage = lazy(() => import("./pages/SuppliersPage"));
+const TasksPage = lazy(() => import("./pages/TasksPage"));
+const UsersPage = lazy(() => import("./pages/UsersPage"));
+const InstallationLogisticsPanel = lazy(() => import("./components/installations/InstallationLogisticsPanel"));
 
 // Load the 3D view only when its guarded route is opened, including deployed builds.
 const InteractiveFacilityView = lazy(() => import("./experimental/facility/InteractiveFacilityView"));
@@ -27,7 +29,9 @@ const InteractiveFacilityView = lazy(() => import("./experimental/facility/Inter
 export default function App() {
   return (
     <AuthProvider>
-      <AppRoutes />
+      <Suspense fallback={<ModuleLoading />}>
+        <AppRoutes />
+      </Suspense>
     </AuthProvider>
   );
 }
@@ -110,7 +114,11 @@ function ModuleGuard({ children, moduleName }: { children: ReactElement; moduleN
   if (!canViewModule(profile, moduleName)) {
     return <NoPermissionPage />;
   }
-  return children;
+  return <Suspense fallback={<ModuleLoading />}>{children}</Suspense>;
+}
+
+function ModuleLoading() {
+  return <p role="status" className="p-6 text-sm font-semibold text-next-muted">Cargando módulo…</p>;
 }
 
 function ProductionRoleRoute() {

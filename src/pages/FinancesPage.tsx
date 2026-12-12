@@ -15,6 +15,7 @@ import {
   getCheques,
   getFinancialWorks,
   getClientes,
+  getControlMovements,
   getMovementsByWork,
   getProveedores,
   updateFinancialWork
@@ -31,7 +32,7 @@ import type {
   Proveedor,
   SupplierCategory
 } from "../types";
-import { exportWorkbookToExcel, type ExcelSheet } from "../utils/excel";
+import type { ExcelSheet } from "../utils/excel";
 import {
   formatCompactGuarani,
   formatCurrencyPYG,
@@ -142,10 +143,22 @@ export default function FinancesPage() {
     loadWorks();
   }, []);
 
+  // Show the loaded totals immediately and refresh only the open work in the background.
   useEffect(() => {
-    if (selectedWork) {
-      loadMovements(selectedWork.id);
-    }
+    const id = selectedWork?.id;
+    if (!id) return;
+    let active = true;
+    void getMovementsByWork(id).then((nextMovements) => {
+      if (active) {
+        setAllMovements((current) => [
+          ...current.filter((movement) => movement.obraId !== id),
+          ...nextMovements
+        ]);
+      }
+    }).catch((refreshError) => {
+      if (active) console.error("No se pudieron actualizar los movimientos de la obra.", refreshError);
+    });
+    return () => { active = false; };
   }, [selectedWork?.id]);
 
   const movementsByWork = useMemo(() => {
@@ -169,16 +182,19 @@ export default function FinancesPage() {
     setLoading(true);
     setError("");
     try {
-      const loadedWorks = await getFinancialWorks();
-      const loadedMovements = (await Promise.all(
-        loadedWorks.map((work) => getMovementsByWork(work.id))
-      )).flat();
-      const loadedProveedores = await getProveedores();
-      const loadedClientes = await getClientes();
-      const loadedCheques = await getCheques().catch((chequeError) => {
-        console.error("No se pudieron cargar cheques para exportacion financiera.", chequeError);
-        return [] as Cheque[];
-      });
+      const [overview, loadedProveedores, loadedClientes, loadedCheques] = await Promise.all([
+        getFinancialWorks().then(async (loadedWorks) => ({
+          loadedWorks,
+          loadedMovements: await getControlMovements(loadedWorks.map((work) => work.id))
+        })),
+        getProveedores(),
+        getClientes(),
+        getCheques().catch((chequeError) => {
+          console.error("No se pudieron cargar cheques para exportacion financiera.", chequeError);
+          return [] as Cheque[];
+        })
+      ]);
+      const { loadedWorks, loadedMovements } = overview;
       setWorks(loadedWorks);
       setAllMovements(loadedMovements);
       setClientes(loadedClientes);
@@ -189,14 +205,6 @@ export default function FinancesPage() {
     } finally {
       setLoading(false);
     }
-  }
-
-  async function loadMovements(id: string) {
-    const nextMovements = await getMovementsByWork(id);
-    setAllMovements((current) => [
-      ...current.filter((movement) => movement.obraId !== id),
-      ...nextMovements
-    ]);
   }
 
   function openCreateWork() {
@@ -354,7 +362,6 @@ export default function FinancesPage() {
         proveedorNombre: movementModal === "compra" ? movementForm.proveedorNombre || getMovementThirdParty(movementForm) : undefined,
         observacion: movementForm.observacion || undefined
       });
-      await loadMovements(selectedWork.id);
       await loadWorks();
       setMovementModal(null);
       setMessage("Movimiento registrado.");
@@ -369,6 +376,7 @@ export default function FinancesPage() {
     setError("");
     setMessage("");
     try {
+      const { exportWorkbookToExcel } = await import("../utils/excel");
       exportWorkbookToExcel({
         fileName: buildFinanceExportFileName(selectedWork),
         sheets: buildFinanceWorkbookSheets(
@@ -389,7 +397,6 @@ export default function FinancesPage() {
   async function handleDeleteMovement(movementId: string) {
     if (!selectedWork || !window.confirm("Eliminar este movimiento?")) return;
     await deleteMovement(selectedWork.id, movementId);
-    await loadMovements(selectedWork.id);
     await loadWorks();
     setMessage("Movimiento eliminado.");
   }
