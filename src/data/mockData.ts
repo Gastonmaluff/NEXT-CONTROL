@@ -15,6 +15,7 @@ import {
   Truck,
   Users
 } from "lucide-react";
+import { formatCurrencyPYG } from "../utils/formatters";
 import type { WeightedProgressItem } from "../utils/progress";
 
 export type BadgeStatus =
@@ -39,22 +40,22 @@ export const navigationItems = [
 ];
 
 export const dashboardKpis = [
-  { label: "Ventas del mes", value: "₲ 1.245.680.000", icon: Receipt, tone: "blue" },
-  { label: "Cobrado del mes", value: "₲ 892.350.000", icon: Bell, tone: "green" },
-  { label: "Cuentas por cobrar", value: "₲ 1.128.900.000", icon: CalendarClock, tone: "orange" },
-  { label: "Flujo proyectado 30 días", value: "₲ 1.672.500.000", icon: BarChart3, tone: "blue" },
+  { label: "Ventas del mes", value: formatCurrencyPYG(1_245_680_000), icon: Receipt, tone: "blue" },
+  { label: "Cobrado del mes", value: formatCurrencyPYG(892_350_000), icon: Bell, tone: "green" },
+  { label: "Cuentas por cobrar", value: formatCurrencyPYG(1_128_900_000), icon: CalendarClock, tone: "orange" },
+  { label: "Flujo proyectado 30 días", value: formatCurrencyPYG(1_672_500_000), icon: BarChart3, tone: "blue" },
   { label: "Obras atrasadas", value: "3", icon: ClipboardList, tone: "red" },
-  { label: "Producción pendiente", value: "₲ 487.600.000", icon: Factory, tone: "orange" },
+  { label: "Producción pendiente", value: formatCurrencyPYG(487_600_000), icon: Factory, tone: "orange" },
   { label: "M² instalados esta semana", value: "0 m²", icon: Truck, tone: "green" },
-  { label: "Utilidad estimada", value: "₲ 373.850.000", icon: PackageSearch, tone: "green" }
+  { label: "Utilidad estimada", value: formatCurrencyPYG(373_850_000), icon: PackageSearch, tone: "green" }
 ];
 
 export const cashflowBars = [
-  { label: "Sem 1", value: 52, amount: "₲ 286M" },
-  { label: "Sem 2", value: 74, amount: "₲ 412M" },
-  { label: "Sem 3", value: 61, amount: "₲ 338M" },
-  { label: "Sem 4", value: 88, amount: "₲ 497M" },
-  { label: "+30", value: 69, amount: "₲ 381M" }
+  { label: "Sem 1", value: 52, amount: formatCurrencyPYG(286_000_000) },
+  { label: "Sem 2", value: 74, amount: formatCurrencyPYG(412_000_000) },
+  { label: "Sem 3", value: 61, amount: formatCurrencyPYG(338_000_000) },
+  { label: "Sem 4", value: 88, amount: formatCurrencyPYG(497_000_000) },
+  { label: "+30", value: 69, amount: formatCurrencyPYG(381_000_000) }
 ];
 
 export const worksByStatus = [
@@ -90,9 +91,9 @@ export const criticalWorks = [
 ];
 
 export const dueDates = [
-  { title: "Anticipo Torre Norte", date: "04 Jun", amount: "₲ 126.000.000" },
-  { title: "Certificado Palmanova", date: "09 Jun", amount: "₲ 215.680.000" },
-  { title: "Saldo Casa Atlas", date: "14 Jun", amount: "₲ 48.900.000" }
+  { title: "Anticipo Torre Norte", date: "04 Jun", amount: formatCurrencyPYG(126_000_000) },
+  { title: "Certificado Palmanova", date: "09 Jun", amount: formatCurrencyPYG(215_680_000) },
+  { title: "Saldo Casa Atlas", date: "14 Jun", amount: formatCurrencyPYG(48_900_000) }
 ];
 
 export const activeCrews = [
@@ -105,7 +106,7 @@ export const crmKpis = [
   { label: "Leads activos", value: "124", icon: Users, tone: "blue" },
   { label: "Presupuestos enviados", value: "48", icon: FileSpreadsheet, tone: "orange" },
   { label: "Tasa de conversión", value: "27,3%", icon: BarChart3, tone: "green" },
-  { label: "Ventas estimadas", value: "₲ 2.145.300.000", icon: Receipt, tone: "blue" }
+  { label: "Ventas estimadas", value: formatCurrencyPYG(2_145_300_000), icon: Receipt, tone: "blue" }
 ];
 
 export const pipeline = [
@@ -115,14 +116,14 @@ export const pipeline = [
       {
         project: "Residencias Palmanova",
         client: "Inversora del Este S.A.",
-        amount: "₲ 1.245.680.000",
+        amount: formatCurrencyPYG(1_245_680_000),
         followUp: "05 Jun 2026",
         priority: "Alta" as const
       },
       {
         project: "Casa Atlas",
         client: "Atlas Propiedades",
-        amount: "₲ 148.400.000",
+        amount: formatCurrencyPYG(148_400_000),
         followUp: "06 Jun 2026",
         priority: "Media" as const
       }
@@ -134,14 +135,14 @@ export const pipeline = [
       {
         project: "Torre Aurora",
         client: "Aurora Desarrollos",
-        amount: "₲ 824.900.000",
+        amount: formatCurrencyPYG(824_900_000),
         followUp: "07 Jun 2026",
         priority: "Alta" as const
       },
       {
         project: "Edificio Vista Sur",
         client: "Vista Sur S.A.",
-        amount: "₲ 516.000.000",
+        amount: formatCurrencyPYG(516_000_000),
         followUp: "10 Jun 2026",
         priority: "Media" as const
       }
@@ -153,7 +154,7 @@ export const pipeline = [
       {
         project: "Katuete Residencial",
         client: "Grupo Katuete",
-        amount: "₲ 690.300.000",
+        amount: formatCurrencyPYG(690_300_000),
         followUp: "08 Jun 2026",
         priority: "Alta" as const
       }
@@ -165,7 +166,7 @@ export const pipeline = [
       {
         project: "Costanera View",
         client: "Costanera Real Estate",
-        amount: "₲ 1.010.500.000",
+        amount: formatCurrencyPYG(1_010_500_000),
         followUp: "11 Jun 2026",
         priority: "Media" as const
       }
@@ -177,7 +178,7 @@ export const pipeline = [
       {
         project: "Torres del Norte",
         client: "Norte Capital",
-        amount: "₲ 438.700.000",
+        amount: formatCurrencyPYG(438_700_000),
         followUp: "12 Jun 2026",
         priority: "Baja" as const
       }
@@ -192,9 +193,9 @@ export const followUpAgenda = [
 ];
 
 export const salesAdvisors = [
-  { name: "Sofía Ramos", deals: 18, value: "₲ 820M" },
-  { name: "Diego Ferreira", deals: 14, value: "₲ 642M" },
-  { name: "Marta López", deals: 11, value: "₲ 510M" }
+  { name: "Sofía Ramos", deals: 18, value: formatCurrencyPYG(820_000_000) },
+  { name: "Diego Ferreira", deals: 14, value: formatCurrencyPYG(642_000_000) },
+  { name: "Marta López", deals: 11, value: formatCurrencyPYG(510_000_000) }
 ];
 
 export const projectProgressItems: (WeightedProgressItem & {

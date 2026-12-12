@@ -43,6 +43,7 @@ import type {
   WorkProgressRubric
 } from "../types";
 import { calculateSaldoPendiente } from "../utils/finance";
+import { formatCurrencyPYG } from "../utils/formatters";
 import { getDefaultCostBudget } from "../utils/finances";
 import { sanitizeForFirestore } from "../utils/firestore";
 import {
@@ -473,7 +474,7 @@ export async function createCobro(data: Omit<Cobro, "id" | "createdAt">): Promis
   await createActividad({
     obraId: data.obraId,
     tipo: "cobro",
-    descripcion: `Se registro un cobro de ${data.monto.toLocaleString("es-PY")} Gs.`,
+    descripcion: `Se registro un cobro de ${formatCurrencyPYG(data.monto)}`,
     usuario: "Administracion",
     fecha: now()
   });
