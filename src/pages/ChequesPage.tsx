@@ -6,13 +6,28 @@ import CurrencyInput from "../components/ui/CurrencyInput";
 import StatusBadge, { type BadgeStatus } from "../components/ui/StatusBadge";
 import { useAuth } from "../context/AuthContext";
 import { createCheque, getCheques, syncChequesFromMovements, updateCheque } from "../lib/firestore";
-import type { Cheque, ChequeKind, ChequeStatus, ChequeThirdPartyType } from "../types";
+import type { Cheque as StoredCheque, ChequeKind, ChequeStatus, ChequeThirdPartyType } from "../types";
 import { exportWorkbookToExcel } from "../utils/excel";
 import { formatCurrencyPYG } from "../utils/formatters";
 import { toTitleCase } from "../utils/text";
+import { chequeNumberError, sameExcelCheque } from "../utils/legacyCheques";
+
+type DatosFisicosCheque = {
+  modalidad?: "vista" | "diferido";
+  serie?: string;
+  cuentaUltimos4?: string;
+  lugarEmision?: string;
+  lugarPago?: string;
+  librador?: string;
+  domicilioLibrador?: string;
+  montoEnLetras?: string;
+  firmaVisible?: boolean;
+};
+
+type Cheque = StoredCheque & { datosFisicos?: DatosFisicosCheque; fechaPresentacionCheque?: string };
 
 type ActiveTab = "emitido" | "recibido";
-type QuickFilter = "todos" | "hoy" | "proximos7" | "mes" | "vencidos";
+type QuickFilter = "agenda" | "liquidados7" | "todos" | "hoy" | "proximos7" | "mes" | "vencidos";
 type Density = "compacta" | "comoda";
 type SortKey =
   | "fechaEmision"
@@ -37,6 +52,7 @@ type ConfirmAction = {
 } | null;
 
 type ManualChequeForm = {
+  cargaHistoricaExcel: boolean;
   tipo: ChequeKind;
   terceroTipo: ChequeThirdPartyType;
   terceroNombre: string;
@@ -48,6 +64,8 @@ type ManualChequeForm = {
   estado: ChequeStatus;
   obraNombre: string;
   observacion: string;
+  datosFisicos: DatosFisicosCheque;
+  fechaPresentacionCheque: string;
 };
 
 const pendingIssuedStatuses: ChequeStatus[] = ["emitido", "entregado"];
@@ -86,7 +104,7 @@ export default function ChequesPage() {
   const [bankFilter, setBankFilter] = useState("");
   const [fromDate, setFromDate] = useState("");
   const [toDate, setToDate] = useState("");
-  const [quickFilter, setQuickFilter] = useState<QuickFilter>("todos");
+  const [quickFilter, setQuickFilter] = useState<QuickFilter>("agenda");
   const [sort, setSort] = useState<{ key: SortKey; direction: SortDirection }>({ key: "fechaVencimiento", direction: "asc" });
   const [pageSize, setPageSize] = useState(50);
   const [page, setPage] = useState(1);
@@ -98,6 +116,39 @@ export default function ChequesPage() {
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [today, setToday] = useState(chequeToday);
+  const [clock, setClock] = useState<"checking" | "server" | "offline">("checking");
+
+  useEffect(() => {
+    const controller = new AbortController();
+    let refreshing = false;
+    async function refresh() {
+      if (refreshing || controller.signal.aborted) return;
+      refreshing = true;
+      let verified = false;
+      try { verified = await syncChequeClock(controller.signal); } catch { /* show unverified state */ }
+      refreshing = false;
+      if (!controller.signal.aborted) {
+        setToday(chequeToday());
+        setClock(verified ? "server" : "offline");
+      }
+    }
+    function offline() { setClock("offline"); }
+    void refresh();
+    const tick = window.setInterval(() => setToday(chequeToday()), 15_000);
+    const sync = window.setInterval(refresh, 5 * 60_000);
+    window.addEventListener("focus", refresh);
+    window.addEventListener("online", refresh);
+    window.addEventListener("offline", offline);
+    return () => {
+      controller.abort();
+      window.clearInterval(tick);
+      window.clearInterval(sync);
+      window.removeEventListener("focus", refresh);
+      window.removeEventListener("online", refresh);
+      window.removeEventListener("offline", offline);
+    };
+  }, []);
 
   useEffect(() => {
     void load();
@@ -112,7 +163,7 @@ export default function ChequesPage() {
     setQuery("");
     setFromDate("");
     setToDate("");
-    setQuickFilter("todos");
+    setQuickFilter("agenda");
   }, [activeTab]);
 
   async function load() {
@@ -158,15 +209,15 @@ export default function ChequesPage() {
         && (!bankFilter || (cheque.bancoCheque ?? "") === bankFilter)
         && (!fromDate || dueDate >= fromDate)
         && (!toDate || dueDate <= toDate)
-        && matchesQuickFilter(cheque, quickFilter);
+        && matchesQuickFilter(cheque, quickFilter, today);
     });
 
     return sortCheques(rows, sort);
-  }, [activeTab, bankFilter, fromDate, partyFilter, query, quickFilter, sort, statusFilter, tabCheques, toDate, workFilter]);
+  }, [activeTab, bankFilter, fromDate, partyFilter, query, quickFilter, sort, statusFilter, tabCheques, toDate, today, workFilter]);
 
   const totalFiltered = useMemo(() => sumCheques(filtered), [filtered]);
   const averageFiltered = filtered.length ? totalFiltered / filtered.length : 0;
-  const metrics = useMemo(() => getTabMetrics(tabCheques, activeTab), [activeTab, tabCheques]);
+  const metrics = useMemo(() => getTabMetrics(tabCheques, activeTab, today), [activeTab, tabCheques, today]);
   const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
   const visibleRows = filtered.slice((page - 1) * pageSize, page * pageSize);
   const activeFilterCount = [
@@ -177,7 +228,7 @@ export default function ChequesPage() {
     workFilter,
     bankFilter,
     query,
-    quickFilter !== "todos" ? quickFilter : ""
+    quickFilter !== "agenda" ? quickFilter : ""
   ].filter(Boolean).length;
 
   function setQuick(next: QuickFilter) {
@@ -193,7 +244,7 @@ export default function ChequesPage() {
     setBankFilter("");
     setFromDate("");
     setToDate("");
-    setQuickFilter("todos");
+    setQuickFilter("agenda");
     setPage(1);
   }
 
@@ -258,11 +309,30 @@ export default function ChequesPage() {
   }
 
   async function saveManualCheque(form: ManualChequeForm) {
+    if (saving) return;
+    const numberError = chequeNumberError(form);
+    if (numberError) {
+      setError(numberError);
+      return;
+    }
+    const chequeNumber = form.numeroCheque.trim().toLowerCase();
+    const bank = form.bancoCheque.trim().toLowerCase();
+    if (chequeNumber && cheques.some((item) => {
+      const existingBank = (item.bancoCheque ?? "").trim().toLowerCase();
+      return item.tipo === form.tipo && item.numeroCheque.trim().toLowerCase() === chequeNumber
+        && (!bank || !existingBank || bank === existingBank);
+    })) {
+      setError("Posible duplicado: ya hay un cheque con ese número. Revisá el banco y la ficha existente.");
+      return;
+    }
     setSaving(true);
     setError("");
     try {
       const terceroNombre = toTitleCase(form.terceroNombre.trim());
       const obraNombre = form.obraNombre.trim() ? toTitleCase(form.obraNombre.trim()) : "";
+      if (form.cargaHistoricaExcel && (await getCheques()).some((item) => sameExcelCheque(item, form))) {
+        throw new Error("Posible duplicado: ya existe un cheque con el mismo beneficiario, monto y fechas. Revisá la ficha antes de cargarlo.");
+      }
       const created = await createCheque({
         tipo: form.tipo,
         estado: form.estado,
@@ -278,11 +348,14 @@ export default function ChequesPage() {
         beneficiarioNombre: form.tipo === "emitido" ? terceroNombre : undefined,
         monto: form.monto,
         numeroCheque: form.numeroCheque.trim(),
-        bancoCheque: form.bancoCheque.trim() || undefined,
+        bancoCheque: form.bancoCheque.trim(),
+        ...{ datosFisicos: form.datosFisicos, fechaPresentacionCheque: form.fechaPresentacionCheque || undefined },
         fechaEmisionCheque: form.fechaEmisionCheque,
         fechaCobroCheque: form.fechaCobroCheque,
         fechaVencimientoCheque: form.fechaCobroCheque,
-        observacion: form.observacion.trim() || undefined,
+        observacion: form.cargaHistoricaExcel
+          ? mergeObservation(form.observacion.trim(), "Carga histórica desde planilla Excel.")
+          : form.observacion.trim() || undefined,
         updatedBy: profile?.uid ?? "unknown"
       });
       setCheques((current) => [created, ...current]);
@@ -309,6 +382,7 @@ export default function ChequesPage() {
       "Fecha expedicion": "",
       Numero: "",
       "Fecha vencimiento": "",
+      "Fecha prevista": "",
       Faltan: "",
       Dia: "",
       Monto: sumCheques(rowsToExport),
@@ -334,18 +408,13 @@ export default function ChequesPage() {
   return (
     <div className="min-w-0 space-y-5">
       <div className="flex flex-col justify-between gap-3 lg:flex-row lg:items-end">
-        <div>
-          <p className="text-sm font-black uppercase text-next-blue">Agenda financiera</p>
-          <h1 className="mt-1 text-3xl font-black tracking-normal">CHEQUES</h1>
-          <p className="mt-2 max-w-3xl text-sm font-semibold leading-6 text-next-muted">
-            Control de cheques diferidos emitidos y recibidos.
-          </p>
-        </div>
-        <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap">
-          <button className="col-span-2 inline-flex h-11 items-center justify-center gap-2 rounded-md bg-next-blue px-4 text-sm font-black text-white shadow-soft sm:col-span-1" type="button" onClick={() => setShowCreateModal(true)}>
+        <h1 className="text-2xl font-bold text-next-text">Cheques</h1>
+        <div className="flex flex-wrap items-center gap-2">
+          <button className="inline-flex h-10 items-center justify-center gap-2 rounded-md bg-next-blue px-4 text-sm font-bold text-white" type="button" onClick={() => { setError(""); setShowCreateModal(true); }}>
             <PlusCircle className="h-4 w-4" aria-hidden="true" />
             Registrar cheque
           </button>
+          <details className="relative"><summary className="cursor-pointer rounded-md px-3 py-2 text-sm font-semibold text-next-muted">Exportar</summary><div className="absolute right-0 z-20 grid w-48 gap-1 rounded-md border border-slate-200 bg-white p-2 shadow-sm">
           <button className="inline-flex h-11 items-center justify-center gap-2 rounded-md bg-next-blue px-4 text-sm font-black text-white" type="button" onClick={() => exportFilteredExcel(false)}>
             <Download className="h-4 w-4" aria-hidden="true" />
             Exportar Excel
@@ -353,9 +422,13 @@ export default function ChequesPage() {
           <button className="inline-flex h-11 items-center justify-center gap-2 rounded-md border border-next-blue px-4 text-sm font-black text-next-blue" type="button" onClick={() => exportFilteredExcel(true)}>
             Exportar todos
           </button>
+          </div></details>
         </div>
       </div>
 
+      <p className="text-xs font-semibold text-next-muted" role="status">
+        Fecha en Paraguay: {formatDisplayDate(today)}. {clock === "server" ? "Verificada por internet." : clock === "checking" ? "Verificando fecha por internet…" : "No se pudo verificar por internet."}
+      </p>
       {message ? <Notice tone="success" text={message} /> : null}
       {error ? <Notice tone="error" text={error} /> : null}
 
@@ -364,7 +437,7 @@ export default function ChequesPage() {
         <TabButton active={activeTab === "recibido"} onClick={() => setActiveTab("recibido")}>A cobrar</TabButton>
       </section>
 
-      <section className="grid grid-cols-2 gap-3 xl:grid-cols-4">
+      <details className="rounded-md border border-slate-200 bg-white px-3 py-2"><summary className="cursor-pointer text-sm text-next-muted">Resumen de caja</summary><section className="mt-3 grid grid-cols-2 gap-3 xl:grid-cols-4">
         <MetricCard
           label={activeTab === "emitido" ? "A pagar hoy" : "A cobrar hoy"}
           value={formatCurrencyPYG(metrics.today)}
@@ -389,11 +462,11 @@ export default function ChequesPage() {
           tone="critical"
           onClick={() => setQuick("vencidos")}
         />
-      </section>
+      </section></details>
 
-      <section className="rounded-lg border border-slate-200 bg-white p-4 shadow-soft">
+      <section className="rounded-lg border border-slate-200 bg-white p-3">
         <button
-          className="flex w-full items-center justify-between rounded-lg bg-next-bg px-3 text-sm font-black text-next-text xl:hidden"
+          className="flex w-full items-center justify-between rounded-lg px-2 py-2 text-sm font-semibold text-next-muted"
           type="button"
           onClick={() => setFiltersOpen((current) => !current)}
           aria-expanded={filtersOpen}
@@ -407,30 +480,23 @@ export default function ChequesPage() {
           </span>
         </button>
 
-        <div className={`${filtersOpen ? "mt-3 grid" : "hidden"} gap-2 xl:grid xl:grid-cols-[130px_130px_150px_minmax(180px,1fr)_minmax(160px,1fr)_150px_minmax(220px,1.2fr)]`}>
-          <Field label="Desde"><input className="field" type="date" value={fromDate} onChange={(event) => setFromDate(event.target.value)} /></Field>
-          <Field label="Hasta"><input className="field" type="date" value={toDate} onChange={(event) => setToDate(event.target.value)} /></Field>
+        <div className="mt-2 grid grid-cols-2 gap-2 lg:grid-cols-3">
+          <Field label={activeTab === "emitido" ? "Proveedor / beneficiario" : "Cliente / pagador"}><select className="field" value={partyFilter} onChange={(event) => { setPartyFilter(event.target.value); setPage(1); }}><option value="">Todos</option>{options.parties.map((party) => <option key={party}>{party}</option>)}</select></Field>
+          <Field label="Banco"><select className="field" value={bankFilter} onChange={(event) => { setBankFilter(event.target.value); setPage(1); }}><option value="">Todos</option>{options.banks.map((bank) => <option key={bank}>{bank}</option>)}</select></Field>
+          <Field label="Orden por fecha"><select className="field" value={sort.key === "fechaVencimiento" ? sort.direction : ""} onChange={(event) => { if (event.target.value) setSort({ key: "fechaVencimiento", direction: event.target.value as SortDirection }); setPage(1); }}><option value="asc">De menor a mayor</option><option value="desc">De mayor a menor</option>{sort.key !== "fechaVencimiento" ? <option value="">Otro orden</option> : null}</select></Field>
+        </div>
+        <div className={`${filtersOpen ? "mt-3 grid" : "hidden"} gap-2 sm:grid-cols-2 xl:grid-cols-3`}>
+          <Field label="Fecha prevista desde"><input className="field" type="date" value={fromDate} onChange={(event) => { setFromDate(event.target.value); setPage(1); }} /></Field>
+          <Field label="Fecha prevista hasta"><input className="field" type="date" value={toDate} onChange={(event) => { setToDate(event.target.value); setPage(1); }} /></Field>
           <Field label="Estado">
             <select className="field" value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)}>
               {statusOptionsByTab[activeTab].map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
-            </select>
-          </Field>
-          <Field label={activeTab === "emitido" ? "Beneficiario" : "Cliente / Pagador"}>
-            <select className="field" value={partyFilter} onChange={(event) => setPartyFilter(event.target.value)}>
-              <option value="">Todos</option>
-              {options.parties.map((value) => <option key={value} value={value}>{value}</option>)}
             </select>
           </Field>
           <Field label="Obra">
             <select className="field" value={workFilter} onChange={(event) => setWorkFilter(event.target.value)}>
               <option value="">Todas</option>
               {options.works.map((value) => <option key={value} value={value}>{value}</option>)}
-            </select>
-          </Field>
-          <Field label="Banco">
-            <select className="field" value={bankFilter} onChange={(event) => setBankFilter(event.target.value)}>
-              <option value="">Todos</option>
-              {options.banks.map((value) => <option key={value} value={value}>{value || "Sin banco"}</option>)}
             </select>
           </Field>
           <Field label="Buscar">
@@ -442,14 +508,14 @@ export default function ChequesPage() {
         </div>
 
         <div className="no-scrollbar mt-3 flex items-center gap-2 overflow-x-auto pb-1 sm:flex-wrap sm:overflow-visible sm:pb-0">
-          {(["todos", "hoy", "proximos7", "mes", "vencidos"] as QuickFilter[]).map((filter) => (
+          {(["agenda", "liquidados7", "vencidos", "todos"] as QuickFilter[]).map((filter) => (
             <button
               key={filter}
               className={`h-9 shrink-0 rounded-md px-3 text-xs font-black ${quickFilter === filter ? "bg-next-blue text-white" : "border border-slate-200 text-next-muted"}`}
               type="button"
               onClick={() => setQuick(filter)}
             >
-              {quickLabel(filter)}
+              {quickLabel(filter, activeTab)}
             </button>
           ))}
           <button className="h-9 shrink-0 rounded-md border border-slate-200 px-3 text-xs font-black text-next-muted" type="button" onClick={clearFilters}>
@@ -481,20 +547,18 @@ export default function ChequesPage() {
         </div>
 
         <div className="hidden overflow-x-auto lg:block">
-          <div className="max-h-[64vh] min-w-[1380px] overflow-auto">
+          <div className="max-h-[64vh] min-w-[920px] overflow-auto">
             <table className={`w-full border-collapse text-xs ${density === "compacta" ? "cheque-table-compact" : "cheque-table-comfy"}`}>
               <thead className="sticky top-0 z-10 bg-slate-50 text-[11px] font-black uppercase text-next-muted shadow-[0_1px_0_rgba(148,163,184,0.35)]">
                 <tr>
-                  <SortableTh label={activeTab === "emitido" ? "Fecha expedicion" : "Fecha recepcion / expedicion"} sortKey="fechaEmision" activeSort={sort} onSort={toggleSort} />
+                  <SortableTh label="Emisión" sortKey="fechaEmision" activeSort={sort} onSort={toggleSort} />
                   <SortableTh label="Nro de cheque" sortKey="numero" activeSort={sort} onSort={toggleSort} />
-                  <SortableTh label={activeTab === "emitido" ? "Fecha vencimiento" : "Fecha cobro"} sortKey="fechaVencimiento" activeSort={sort} onSort={toggleSort} />
-                  <SortableTh label="Faltan" sortKey="faltan" activeSort={sort} onSort={toggleSort} />
+                  <SortableTh label={activeTab === "emitido" ? "Débito previsto" : "Cobro previsto"} sortKey="fechaVencimiento" activeSort={sort} onSort={toggleSort} />
+                  <SortableTh label="Vencimiento" sortKey="faltan" activeSort={sort} onSort={toggleSort} />
                   <SortableTh label="Dia" sortKey="dia" activeSort={sort} onSort={toggleSort} />
                   <SortableTh label="Monto" sortKey="monto" activeSort={sort} onSort={toggleSort} align="right" />
                   <SortableTh label={activeTab === "emitido" ? "Beneficiario" : "Cliente / Pagador"} sortKey="tercero" activeSort={sort} onSort={toggleSort} />
-                  <th>Descripcion</th>
                   <SortableTh label="Estado" sortKey="estado" activeSort={sort} onSort={toggleSort} />
-                  <SortableTh label="Obra" sortKey="obra" activeSort={sort} onSort={toggleSort} />
                   <SortableTh label="Banco" sortKey="banco" activeSort={sort} onSort={toggleSort} />
                   <th className="text-right">Acciones</th>
                 </tr>
@@ -571,6 +635,9 @@ export default function ChequesPage() {
       {showCreateModal ? (
         <ManualChequeModal
           saving={saving}
+          error={error}
+          parties={options.parties}
+          initialType={activeTab}
           onClose={() => setShowCreateModal(false)}
           onSave={(form) => void saveManualCheque(form)}
         />
@@ -611,7 +678,7 @@ function ChequeRow({
   return (
     <tr className={`${rowTone(cheque)} border-b border-slate-100 text-next-text`}>
       <td className="whitespace-nowrap font-bold">{formatDisplayDate(cheque.fechaEmisionCheque)}</td>
-      <td className="whitespace-nowrap font-black">{cheque.numeroCheque}</td>
+      <td className="whitespace-nowrap font-black">{cheque.numeroCheque || "Sin número"}</td>
       <td className="whitespace-nowrap font-bold">{formatDisplayDate(getChequeDueDate(cheque))}</td>
       <td className="min-w-32">
         <DueLabel cheque={cheque} />
@@ -619,10 +686,8 @@ function ChequeRow({
       <td className="whitespace-nowrap capitalize">{getWeekdayName(getChequeDueDate(cheque))}</td>
       <td className="whitespace-nowrap text-right font-black">{formatCurrencyPYG(cheque.monto)}</td>
       <td className="max-w-56 truncate font-semibold" title={cheque.terceroNombre}>{cheque.terceroNombre}</td>
-      <td className="max-w-64 truncate text-next-muted" title={getChequeDescription(cheque)}>{getChequeDescription(cheque)}</td>
       <td><StatusBadge label={displayState(cheque)} status={statusBadge(cheque)} /></td>
-      <td className="max-w-52 truncate" title={cheque.obraNombre}>{cheque.obraNombre}</td>
-      <td className="max-w-36 truncate" title={cheque.bancoCheque}>{cheque.bancoCheque || ""}</td>
+      <td className="max-w-40 truncate font-semibold" title={cheque.bancoCheque}>{cheque.bancoCheque || "Sin identificar"}</td>
       <td>
         <ChequeActions
           activeTab={activeTab}
@@ -651,24 +716,21 @@ function ChequeCard({
   onRequestStatus: (cheque: Cheque, nextStatus: ChequeStatus) => void;
 }) {
   return (
-    <article className={`rounded-lg border p-4 ${mobileTone(cheque)}`}>
+    <article className="rounded-md border border-slate-200 bg-white p-3">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
-          <p className="text-xs font-black uppercase text-next-muted">{activeTab === "emitido" ? "A pagar" : "A cobrar"}</p>
           <h3 className="mt-1 truncate text-base font-black text-next-text">{cheque.terceroNombre}</h3>
-          <p className="mt-1 text-sm font-semibold text-next-muted">{formatDisplayDate(getChequeDueDate(cheque))} · {getWeekdayName(getChequeDueDate(cheque))}</p>
+          <p className="mt-1 text-sm font-semibold text-next-muted">{activeTab === "emitido" ? "Débito" : "Cobro"} previsto: {getWeekdayName(getChequeDueDate(cheque))} {formatDisplayDate(getChequeDueDate(cheque))}</p>
         </div>
-        <p className={`whitespace-nowrap text-right text-lg font-black ${activeTab === "emitido" ? "text-next-red" : "text-next-green"}`}>{formatCurrencyPYG(cheque.monto)}</p>
+        <p className="whitespace-nowrap text-right text-base font-bold text-next-text">{formatCurrencyPYG(cheque.monto)}</p>
       </div>
       <div className="mt-3 grid gap-2 text-sm">
-        <MobileLine label="Faltan" value={<DueLabel cheque={cheque} />} />
-        <MobileLine label="Nro cheque" value={cheque.numeroCheque} />
-        <MobileLine label="Estado" value={displayState(cheque)} />
-        <MobileLine label="Obra" value={cheque.obraNombre} />
-        <MobileLine label="Banco" value={cheque.bancoCheque || ""} />
+        <MobileLine label="Banco" value={cheque.bancoCheque || "Sin identificar"} />
+        <MobileLine label="Emisión" value={formatDisplayDate(cheque.fechaEmisionCheque)} />
+        <MobileLine label={isChequeClosed(cheque) ? "Estado" : "Vencimiento"} value={<DueLabel cheque={cheque} />} />
       </div>
       <div className="mt-3">
-        <ChequeActions activeTab={activeTab} cheque={cheque} onDetail={onDetail} onNavigate={onNavigate} onRequestStatus={onRequestStatus} />
+        <button className="text-sm font-semibold text-next-blue" type="button" onClick={onDetail}>Ver detalle</button>
       </div>
     </article>
   );
@@ -721,32 +783,43 @@ function ChequeActions({
 function ManualChequeModal({
   onClose,
   onSave,
-  saving
+  saving,
+  error,
+  parties,
+  initialType
 }: {
   onClose: () => void;
   onSave: (form: ManualChequeForm) => void;
   saving: boolean;
+  error: string;
+  parties: string[];
+  initialType: ActiveTab;
 }) {
   const today = getTodayLocal();
   const [form, setForm] = useState<ManualChequeForm>({
-    tipo: "emitido",
-    terceroTipo: "proveedor",
+    cargaHistoricaExcel: false,
+    tipo: initialType,
+    terceroTipo: initialType === "emitido" ? "proveedor" : "cliente",
     terceroNombre: "",
     monto: 0,
     numeroCheque: "",
     bancoCheque: "",
     fechaEmisionCheque: today,
     fechaCobroCheque: today,
-    estado: "emitido",
+    estado: initialType,
     obraNombre: "",
-    observacion: ""
+    observacion: "",
+    datosFisicos: {},
+    fechaPresentacionCheque: ""
   });
   const [formError, setFormError] = useState("");
+  const [advanced, setAdvanced] = useState(false);
 
   function updateType(tipo: ChequeKind) {
     setForm((current) => ({
       ...current,
       tipo,
+      cargaHistoricaExcel: tipo === "emitido" && current.cargaHistoricaExcel,
       terceroTipo: tipo === "recibido" ? "cliente" : "proveedor",
       estado: tipo === "recibido" ? "recibido" : "emitido"
     }));
@@ -759,19 +832,24 @@ function ManualChequeModal({
       setFormError(form.tipo === "recibido" ? "Carga el cliente o pagador." : "Carga el proveedor o beneficiario.");
       return;
     }
-    if (!numeroCheque) {
-      setFormError("Carga el numero de cheque.");
+    const numberError = chequeNumberError(form);
+    if (numberError) {
+      setFormError(numberError);
+      return;
+    }
+    if (!form.cargaHistoricaExcel && !form.bancoCheque.trim()) {
+      setFormError("Indicá el banco del cheque.");
       return;
     }
     if (form.monto <= 0) {
       setFormError("Carga un monto mayor a cero.");
       return;
     }
-    if (!form.fechaEmisionCheque || !form.fechaCobroCheque) {
+    if (!form.fechaEmisionCheque || (form.datosFisicos.modalidad !== "vista" && !form.fechaCobroCheque)) {
       setFormError("Carga las fechas de emision y cobro/vencimiento.");
       return;
     }
-    if (form.fechaCobroCheque < form.fechaEmisionCheque) {
+    if (form.datosFisicos.modalidad !== "vista" && form.fechaCobroCheque < form.fechaEmisionCheque) {
       setFormError("La fecha de cobro/vencimiento no puede ser anterior a la emision.");
       return;
     }
@@ -780,6 +858,7 @@ function ManualChequeModal({
       ...form,
       terceroNombre: toTitleCase(terceroNombre),
       numeroCheque,
+      fechaCobroCheque: form.datosFisicos.modalidad === "vista" ? form.fechaEmisionCheque : form.fechaCobroCheque,
       bancoCheque: toTitleCase(form.bancoCheque),
       obraNombre: form.obraNombre ? toTitleCase(form.obraNombre) : ""
     });
@@ -813,15 +892,15 @@ function ManualChequeModal({
           <div>
             <p className="text-xs font-black uppercase text-next-blue">Carga manual</p>
             <h2 className="mt-1 text-xl font-black text-next-text">Registrar cheque</h2>
-            <p className="mt-1 text-sm font-semibold text-next-muted">La obra es opcional para esta primera fase de prueba.</p>
+            <p className="mt-1 text-sm font-semibold text-next-muted">Cargá los datos del cheque. La obra y la nota son opcionales.</p>
           </div>
-          <button className="icon-button" type="button" onClick={onClose}>
+          <button className="icon-button" type="button" aria-label="Cerrar" onClick={onClose}>
             <X className="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
 
         <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-4 sm:overflow-visible sm:px-5">
-          {formError ? <div className="pt-4"><Notice tone="error" text={formError} /></div> : null}
+          {formError || error ? <div className="pt-4"><Notice tone="error" text={formError || error} /></div> : null}
 
           <div className="mt-4 grid gap-3 sm:grid-cols-2">
             <Field label="Tipo">
@@ -830,43 +909,59 @@ function ManualChequeModal({
                 <option value="recibido">Cheque recibido / ingreso</option>
               </select>
             </Field>
-            <Field label="Estado inicial">
+            {advanced ? <Field label="Estado inicial">
               <select className="field" value={form.estado} onChange={(event) => setForm({ ...form, estado: event.target.value as ChequeStatus })}>
                 {statusOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
               </select>
-            </Field>
+            </Field> : null}
             <Field label={form.tipo === "recibido" ? "Cliente / pagador" : "Proveedor / beneficiario"}>
-              <input className="field" value={form.terceroNombre} onBlur={() => setForm({ ...form, terceroNombre: toTitleCase(form.terceroNombre) })} onChange={(event) => setForm({ ...form, terceroNombre: event.target.value })} />
+              <input className="field" list="cheque-parties" value={form.terceroNombre} onBlur={() => setForm({ ...form, terceroNombre: toTitleCase(form.terceroNombre) })} onChange={(event) => setForm({ ...form, terceroNombre: event.target.value })} />
             </Field>
-            <Field label="Tipo de tercero">
+            <datalist id="cheque-parties">{parties.map((party) => <option key={party} value={party} />)}</datalist>
+            {advanced ? <Field label="Tipo de tercero">
               <select className="field" value={form.terceroTipo} onChange={(event) => setForm({ ...form, terceroTipo: event.target.value as ChequeThirdPartyType })}>
                 <option value="cliente">Cliente</option>
                 <option value="proveedor">Proveedor</option>
                 <option value="persona">Persona</option>
               </select>
-            </Field>
+            </Field> : null}
             <Field label="Monto">
               <CurrencyInput value={form.monto} onValueChange={(value) => setForm({ ...form, monto: value })} />
             </Field>
-            <Field label="Nro de cheque">
+            {form.tipo === "emitido" ? (
+              <label className="flex items-start gap-2 rounded-md border border-slate-200 p-2 text-xs font-semibold sm:col-span-2">
+                <input type="checkbox" checked={form.cargaHistoricaExcel} onChange={(event) => {
+                  setForm({ ...form, cargaHistoricaExcel: event.target.checked });
+                  setFormError("");
+                }} />
+                <span>
+                  Carga histórica desde Excel
+                  <span className="block text-next-muted">Solo cheques emitidos antes del 12/12/2026. Dejá el número o el banco en blanco si no figuran en la planilla.</span>
+                </span>
+              </label>
+            ) : null}
+            <Field label={form.cargaHistoricaExcel ? "Nro de cheque (si está disponible)" : "Nro de cheque"}>
               <input className="field" value={form.numeroCheque} onChange={(event) => setForm({ ...form, numeroCheque: event.target.value })} />
             </Field>
-            <Field label="Banco">
+            <Field label={form.cargaHistoricaExcel ? "Banco (si está disponible)" : "Banco"}>
               <input className="field" value={form.bancoCheque} onBlur={() => setForm({ ...form, bancoCheque: toTitleCase(form.bancoCheque) })} onChange={(event) => setForm({ ...form, bancoCheque: event.target.value })} />
             </Field>
-            <Field label="Obra vinculada opcional">
+            {advanced ? <Field label="Obra vinculada opcional">
               <input className="field" placeholder="Sin obra por ahora" value={form.obraNombre} onBlur={() => setForm({ ...form, obraNombre: toTitleCase(form.obraNombre) })} onChange={(event) => setForm({ ...form, obraNombre: event.target.value })} />
-            </Field>
-            <Field label="Fecha de emision">
+            </Field> : null}
+            <Field label="Fecha de emisión">
               <input className="field" type="date" value={form.fechaEmisionCheque} onChange={(event) => setForm({ ...form, fechaEmisionCheque: event.target.value })} />
             </Field>
-            <Field label="Fecha de cobro / vencimiento">
+            {form.datosFisicos.modalidad !== "vista" ? <Field label="Fecha de cobro / vencimiento">
               <input className="field" type="date" value={form.fechaCobroCheque} onChange={(event) => setForm({ ...form, fechaCobroCheque: event.target.value })} />
-            </Field>
-            <label className="block text-[11px] font-black uppercase text-next-muted sm:col-span-2">
+            </Field> : null}
+            {form.fechaCobroCheque && bankingDate(form.fechaCobroCheque) !== form.fechaCobroCheque ? <p className="text-xs font-semibold text-next-muted">Fecha operativa: lunes {formatDisplayDate(bankingDate(form.fechaCobroCheque))}. Se conserva la fecha del cheque.</p> : null}
+            <button className="text-left text-sm font-bold text-next-blue" type="button" onClick={() => setAdvanced(!advanced)} aria-expanded={advanced}>{advanced ? "Ocultar detalles" : "Más detalles"}</button>
+            {advanced ? <ChequePhysicalFields value={form.datosFisicos} onChange={(datosFisicos) => setForm({ ...form, datosFisicos })} presentation={form.fechaPresentacionCheque} onPresentation={(fechaPresentacionCheque) => setForm({ ...form, fechaPresentacionCheque })} /> : null}
+            {advanced ? <label className="block text-[11px] font-black uppercase text-next-muted sm:col-span-2">
               Observacion
               <textarea className="field mt-1 min-h-24" value={form.observacion} onChange={(event) => setForm({ ...form, observacion: event.target.value })} />
-            </label>
+            </label> : null}
           </div>
         </div>
 
@@ -902,10 +997,12 @@ function ChequeDetailModal({
     numeroCheque: cheque.numeroCheque,
     bancoCheque: cheque.bancoCheque ?? "",
     fechaEmisionCheque: cheque.fechaEmisionCheque,
-    fechaCobroCheque: getChequeDueDate(cheque),
+    fechaCobroCheque: getChequeOriginalDate(cheque),
     fechaReal: cheque.tipo === "recibido" ? cheque.fechaRealCobro ?? "" : cheque.fechaRealPago ?? "",
     monto: String(cheque.monto),
-    observacion: cheque.observacion ?? ""
+    observacion: cheque.observacion ?? "",
+    datosFisicos: cheque.datosFisicos ?? {},
+    fechaPresentacionCheque: cheque.fechaPresentacionCheque ?? ""
   });
   const duplicate = findPossibleDuplicate(allCheques, cheque, draft);
 
@@ -915,23 +1012,30 @@ function ChequeDetailModal({
         <div className="mb-5 flex items-start justify-between gap-3">
           <div>
             <p className="text-xs font-black uppercase text-next-blue">Detalle de cheque</p>
-            <h2 className="mt-1 text-xl font-black text-next-text">{cheque.numeroCheque}</h2>
+            <h2 className="mt-1 text-xl font-black text-next-text">{cheque.numeroCheque || "Cheque sin número"}</h2>
             <p className="mt-1 text-sm font-semibold text-next-muted">{cheque.tipo === "emitido" ? "Emitido" : "Recibido"} · {displayState(cheque)}</p>
           </div>
-          <button className="icon-button" type="button" onClick={onClose}>
+          <button className="icon-button" type="button" aria-label="Cerrar" onClick={onClose}>
             <X className="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
         <div className="grid gap-3 sm:grid-cols-2">
           <DetailItem label="Monto" value={formatCurrencyPYG(cheque.monto)} />
-          <DetailItem label="Faltan" value={getDueAlert(cheque).text} />
+          <DetailItem label="Vencimiento" value={getDueAlert(cheque).text} />
           <DetailItem label="Fecha expedicion" value={formatDisplayDate(cheque.fechaEmisionCheque)} />
-          <DetailItem label="Fecha vencimiento/cobro" value={formatDisplayDate(getChequeDueDate(cheque))} />
+          <DetailItem label="Fecha del cheque" value={formatDisplayDate(getChequeOriginalDate(cheque))} />
+          <DetailItem label="Fecha prevista" value={formatDisplayDate(getChequeDueDate(cheque))} />
           {(cheque.estado === "cobrado" || cheque.estado === "debitado") && <DetailItem label={cheque.tipo === "recibido" ? "Fecha real de cobro" : "Fecha real de pago"} value={cheque.tipo === "recibido" ? formatDisplayDate(cheque.fechaRealCobro || "") : formatDisplayDate(cheque.fechaRealPago || "")} />}
           <DetailItem label="Banco" value={cheque.bancoCheque || ""} />
           <DetailItem label={cheque.tipo === "emitido" ? "Beneficiario" : "Cliente / Pagador"} value={cheque.terceroNombre} />
           <DetailItem label="Obra" value={cheque.obraNombre || "Sin obra vinculada"} />
-          <DetailItem label="Descripcion" value={getChequeDescription(cheque)} />
+          <DetailItem label="Descripción" value={getChequeDescription(cheque)} />
+          {cheque.fechaPresentacionCheque ? <DetailItem label="Presentado el" value={formatDisplayDate(cheque.fechaPresentacionCheque)} /> : null}
+          <div className="sm:col-span-2"><details className="rounded-md border border-slate-200 p-3"><summary className="cursor-pointer text-sm font-semibold">Datos del cheque físico</summary>
+            <div className="mt-2 grid gap-2 sm:grid-cols-2"><DetailItem label="Modalidad" value={cheque.datosFisicos?.modalidad === "vista" ? "A la vista" : cheque.datosFisicos?.modalidad === "diferido" ? "Diferido" : "Sin registrar"} />
+            {cheque.datosFisicos?.firmaVisible !== undefined ? <DetailItem label="Firma visible" value={cheque.datosFisicos.firmaVisible ? "Sí" : "No"} /> : null}
+            {chequePhysicalText.map(({ key, label }) => cheque.datosFisicos?.[key] ? <DetailItem key={key} label={label} value={cheque.datosFisicos[key]!} /> : null)}</div>
+          </details></div>
         </div>
         <div className="mt-4 flex flex-wrap gap-2">
           {cheque.obraId ? <button className="h-9 rounded-md border border-next-blue px-3 text-xs font-black text-next-blue" type="button" onClick={() => onGoWork(cheque)}>Ver obra</button> : null}
@@ -961,7 +1065,8 @@ function ChequeDetailModal({
               <Field label="Fecha vencimiento/cobro"><input className="field" type="date" value={draft.fechaCobroCheque} onChange={(event) => setDraft({ ...draft, fechaCobroCheque: event.target.value })} /></Field>
               {(cheque.estado === "cobrado" || cheque.estado === "debitado") && <Field label={cheque.tipo === "recibido" ? "Fecha real de cobro" : "Fecha real de pago"}><input className="field" type="date" value={draft.fechaReal} onChange={(event) => setDraft({ ...draft, fechaReal: event.target.value })} /></Field>}
               <Field label="Monto"><input className="field" min={0} type="number" value={draft.monto} onChange={(event) => setDraft({ ...draft, monto: event.target.value })} /></Field>
-              <Field label="Descripcion"><input className="field" value={draft.observacion} onChange={(event) => setDraft({ ...draft, observacion: event.target.value })} /></Field>
+              <ChequePhysicalFields value={draft.datosFisicos} onChange={(datosFisicos) => setDraft({ ...draft, datosFisicos })} presentation={draft.fechaPresentacionCheque} onPresentation={(fechaPresentacionCheque) => setDraft({ ...draft, fechaPresentacionCheque })} />
+              <Field label="Descripción"><input className="field" value={draft.observacion} onChange={(event) => setDraft({ ...draft, observacion: event.target.value })} /></Field>
             </div>
             <button
               className="mt-3 h-10 rounded-md bg-next-blue px-4 text-xs font-black text-white"
@@ -971,8 +1076,10 @@ function ChequeDetailModal({
                   numeroCheque: draft.numeroCheque,
                   bancoCheque: draft.bancoCheque || undefined,
                   fechaEmisionCheque: draft.fechaEmisionCheque,
-                  fechaCobroCheque: draft.fechaCobroCheque,
-                  fechaVencimientoCheque: draft.fechaCobroCheque,
+                  fechaCobroCheque: draft.datosFisicos.modalidad === "vista" ? draft.fechaEmisionCheque : draft.fechaCobroCheque,
+                  fechaVencimientoCheque: draft.datosFisicos.modalidad === "vista" ? draft.fechaEmisionCheque : draft.fechaCobroCheque,
+                  datosFisicos: draft.datosFisicos,
+                  fechaPresentacionCheque: draft.fechaPresentacionCheque,
                   ...(draft.fechaReal && cheque.estado === "cobrado" ? { fechaRealCobro: draft.fechaReal } : draft.fechaReal && cheque.estado === "debitado" ? { fechaRealPago: draft.fechaReal } : {}),
                   monto: Number(draft.monto || 0),
                   observacion: draft.observacion || undefined
@@ -997,6 +1104,30 @@ function ChequeDetailModal({
       </section>
     </div>
   );
+}
+
+const chequePhysicalText = [
+  { key: "serie", label: "Serie" },
+  { key: "cuentaUltimos4", label: "Cuenta (últimos 4 dígitos)" },
+  { key: "lugarEmision", label: "Lugar de emisión" },
+  { key: "lugarPago", label: "Lugar o plaza de pago" },
+  { key: "librador", label: "Librador / titular" },
+  { key: "domicilioLibrador", label: "Domicilio del librador" },
+  { key: "montoEnLetras", label: "Importe en letras" }
+] as const;
+
+function ChequePhysicalFields({ value, onChange, presentation, onPresentation }: {
+  value: DatosFisicosCheque;
+  onChange: (value: DatosFisicosCheque) => void;
+  presentation: string;
+  onPresentation: (date: string) => void;
+}) {
+  return <>
+    <Field label="Modalidad"><select className="field" value={value.modalidad ?? ""} onChange={(event) => onChange({ ...value, modalidad: event.target.value === "vista" ? "vista" : event.target.value === "diferido" ? "diferido" : undefined })}><option value="">Sin especificar</option><option value="vista">A la vista</option><option value="diferido">Pago diferido</option></select></Field>
+    {chequePhysicalText.map(({ key, label }) => <Field key={key} label={label}><input className="field" value={value[key] ?? ""} inputMode={key === "cuentaUltimos4" ? "numeric" : undefined} maxLength={key === "cuentaUltimos4" ? 4 : undefined} onChange={(event) => onChange({ ...value, [key]: key === "cuentaUltimos4" ? event.target.value.replace(/[^0-9]/g, "").slice(0, 4) : event.target.value })} /></Field>)}
+    <Field label="Firma visible"><select className="field" value={value.firmaVisible === undefined ? "" : String(value.firmaVisible)} onChange={(event) => onChange({ ...value, firmaVisible: event.target.value ? event.target.value === "true" : undefined })}><option value="">Sin revisar</option><option value="true">Sí</option><option value="false">No</option></select></Field>
+    <Field label="Fecha de presentación (opcional)"><input className="field" type="date" value={presentation} onChange={(event) => onPresentation(event.target.value)} /></Field>
+  </>;
 }
 
 function ConfirmStatusModal({
@@ -1160,9 +1291,8 @@ function uniqueSorted(values: string[]) {
   return Array.from(new Set(values)).sort((a, b) => a.localeCompare(b, "es"));
 }
 
-function getTabMetrics(cheques: Cheque[], tab: ActiveTab) {
+function getTabMetrics(cheques: Cheque[], tab: ActiveTab, today: string) {
   const pending = cheques.filter((cheque) => !isChequeClosed(cheque));
-  const today = getTodayLocal();
   const next7End = addDaysInput(today, 7);
   const todayAmount = sumCheques(pending.filter((cheque) => getChequeDueDate(cheque) === today));
   const next7 = sumCheques(pending.filter((cheque) => inRange(getChequeDueDate(cheque), today, next7End)));
@@ -1186,10 +1316,14 @@ function matchesStatusFilter(cheque: Cheque, tab: ActiveTab, filter: string) {
   return cheque.estado === filter;
 }
 
-function matchesQuickFilter(cheque: Cheque, filter: QuickFilter) {
+function matchesQuickFilter(cheque: Cheque, filter: QuickFilter, today: string) {
   if (filter === "todos") return true;
+  if (filter === "agenda") return !isChequeClosed(cheque);
+  if (filter === "liquidados7") {
+    const real = cheque.tipo === "emitido" ? cheque.fechaRealPago : cheque.fechaRealCobro;
+    return (cheque.estado === "debitado" || cheque.estado === "cobrado") && Boolean(real && inRange(real.slice(0,10), addDaysInput(today, -6), today));
+  }
   const dueDate = getChequeDueDate(cheque);
-  const today = getTodayLocal();
   if (filter === "hoy") return dueDate === today;
   if (filter === "vencidos") return dueDate < today && !isChequeClosed(cheque);
   if (filter === "proximos7") return inRange(dueDate, today, addDaysInput(today, 7));
@@ -1200,7 +1334,7 @@ function sortCheques(rows: Cheque[], sort: { key: SortKey; direction: SortDirect
   const direction = sort.direction === "asc" ? 1 : -1;
   return [...rows].sort((a, b) => {
     const priorityDiff = defaultPriority(a) - defaultPriority(b);
-    if (sort.key === "fechaVencimiento" && priorityDiff !== 0) return priorityDiff;
+    if (sort.key !== "fechaVencimiento" && priorityDiff !== 0 && isChequeClosed(a) !== isChequeClosed(b)) return priorityDiff;
     const diff = compareValues(sortValue(a, sort.key), sortValue(b, sort.key));
     if (diff !== 0) return diff * direction;
     return compareValues(getChequeDueDate(a), getChequeDueDate(b));
@@ -1231,8 +1365,12 @@ function compareValues(a: string | number, b: string | number) {
   return String(a).localeCompare(String(b), "es", { numeric: true });
 }
 
+function getChequeOriginalDate(cheque: Cheque) {
+  return (cheque.fechaCobroCheque || cheque.fechaVencimientoCheque || cheque.fechaEmisionCheque || getTodayLocal()).slice(0, 10);
+}
+
 function getChequeDueDate(cheque: Cheque) {
-  return cheque.fechaCobroCheque || cheque.fechaVencimientoCheque || cheque.fechaEmisionCheque || getTodayLocal();
+  return bankingDate(getChequeOriginalDate(cheque));
 }
 
 function getChequeDescription(cheque: Cheque) {
@@ -1243,17 +1381,16 @@ function getDueAlert(cheque: Cheque): { level: "overdue" | "today" | "soon" | "n
   if (cheque.estado === "anulado") return { level: "void", text: "Anulado" };
   if (isChequeClosed(cheque)) return { level: "closed", text: displayState(cheque) };
   const diff = getDaysDiff(getChequeDueDate(cheque));
-  if (diff < 0) return { level: "overdue", text: `Vencido hace ${Math.abs(diff)} dia${Math.abs(diff) === 1 ? "" : "s"}` };
-  if (diff === 0) return { level: "today", text: "Vence hoy" };
-  if (diff === 1) return { level: "soon", text: "Manana" };
-  if (diff <= 7) return { level: "soon", text: `${diff} dias` };
-  return { level: "normal", text: `${diff} dias` };
+  if (diff <= -3) return { level: "overdue", text: `Revisar ${cheque.tipo === "emitido" ? "débito" : "acreditación"} · hace ${-diff} días` };
+  if (diff < 0) return { level: "overdue", text: `${cheque.tipo === "emitido" ? "Sin débito" : "Sin acreditación"} · hace ${Math.abs(diff)} día${Math.abs(diff) === 1 ? "" : "s"}` };
+  if (diff === 0) return { level: "today", text: cheque.tipo === "emitido" ? "Pago previsto · sin confirmar" : "Cobro previsto · sin confirmar" };
+  if (diff === 1) return { level: "soon", text: "Vence mañana" };
+  if (diff <= 7) return { level: "soon", text: `Vence en ${diff} días` };
+  return { level: "normal", text: `Vence en ${diff} días` };
 }
 
 function getDaysDiff(dateValue: string) {
-  const today = parseInputDate(getTodayLocal()).getTime();
-  const target = parseInputDate(dateValue).getTime();
-  return Math.round((target - today) / 86400000);
+  return calendarDaysBetween(getTodayLocal(), dateValue);
 }
 
 function isChequeClosed(cheque: Cheque) {
@@ -1296,9 +1433,9 @@ function rowTone(cheque: Cheque) {
   const alert = getDueAlert(cheque);
   if (alert.level === "void") return "bg-slate-50 text-next-muted opacity-75";
   if (alert.level === "closed") return "bg-green-50/35";
-  if (alert.level === "overdue") return "border-l-4 border-l-next-red bg-red-50/80";
-  if (alert.level === "today") return "border-l-4 border-l-next-orange bg-orange-50/80";
-  if (alert.level === "soon") return "border-l-4 border-l-amber-400 bg-amber-50/50";
+  if (alert.level === "overdue") return "bg-white";
+  if (alert.level === "today") return "bg-white";
+  if (alert.level === "soon") return "bg-white";
   return "bg-white hover:bg-slate-50";
 }
 
@@ -1311,22 +1448,25 @@ function mobileTone(cheque: Cheque) {
   return cheque.tipo === "recibido" ? "border-green-100 bg-green-50/50" : "border-slate-200 bg-white";
 }
 
-function quickLabel(filter: QuickFilter) {
+function quickLabel(filter: QuickFilter, tab: ActiveTab) {
   const labels: Record<QuickFilter, string> = {
-    todos: "Todos",
+    agenda: "Agenda",
+    liquidados7: tab === "emitido" ? "Pagados · 7 días" : "Cobrados · 7 días",
+    todos: "Historial",
     hoy: "Hoy",
     proximos7: "Proximos 7 dias",
     mes: "Este mes",
-    vencidos: "Vencidos"
+    vencidos: "Vencidos sin confirmar"
   };
   return labels[filter];
 }
 
 function statusChangeTitle(cheque: Cheque, nextStatus: ChequeStatus) {
-  if (nextStatus === "debitado") return `Marcar cheque ${cheque.numeroCheque} como pagado`;
-  if (nextStatus === "cobrado") return `Marcar cheque ${cheque.numeroCheque} como cobrado`;
-  if (nextStatus === "anulado") return `Anular cheque ${cheque.numeroCheque}`;
-  return `Actualizar cheque ${cheque.numeroCheque}`;
+  const label = cheque.numeroCheque || "sin número";
+  if (nextStatus === "debitado") return `Marcar cheque ${label} como pagado`;
+  if (nextStatus === "cobrado") return `Marcar cheque ${label} como cobrado`;
+  if (nextStatus === "anulado") return `Anular cheque ${label}`;
+  return `Actualizar cheque ${label}`;
 }
 
 function mergeObservation(current: string | undefined, next: string) {
@@ -1336,6 +1476,7 @@ function mergeObservation(current: string | undefined, next: string) {
 }
 
 function findPossibleDuplicate(allCheques: Cheque[], cheque: Cheque, draft: { numeroCheque: string; bancoCheque: string; monto: string }) {
+  if (!draft.numeroCheque.trim()) return undefined;
   return allCheques.find((item) =>
     item.id !== cheque.id &&
     item.numeroCheque.trim().toLowerCase() === draft.numeroCheque.trim().toLowerCase() &&
@@ -1349,7 +1490,8 @@ function buildExportRow(cheque: Cheque, tab: ActiveTab): Record<string, string |
   return {
     "Fecha expedicion": formatDisplayDate(cheque.fechaEmisionCheque),
     Numero: cheque.numeroCheque,
-    "Fecha vencimiento": formatDisplayDate(getChequeDueDate(cheque)),
+    "Fecha vencimiento": formatDisplayDate(getChequeOriginalDate(cheque)),
+    "Fecha prevista": formatDisplayDate(getChequeDueDate(cheque)),
     Faltan: getDueAlert(cheque).text,
     Dia: getWeekdayName(getChequeDueDate(cheque)),
     Monto: cheque.monto,
@@ -1371,8 +1513,7 @@ function inRange(value: string, start: string, end: string) {
 }
 
 function getTodayLocal() {
-  const date = new Date();
-  return toInputDate(date);
+  return chequeToday();
 }
 
 function addDaysInput(input: string, days: number) {
@@ -1405,4 +1546,47 @@ function formatDisplayDate(input: string) {
 function getWeekdayName(input: string) {
   if (!input) return "";
   return parseInputDate(input.slice(0, 10)).toLocaleDateString("es-PY", { weekday: "long" }).toLowerCase();
+}
+
+const paraguayDate = new Intl.DateTimeFormat("en", {
+  timeZone: "America/Asuncion", year: "numeric", month: "2-digit", day: "2-digit"
+});
+const dayMs = 86_400_000;
+
+function dateInParaguay(timestamp: number): string {
+  const parts = paraguayDate.formatToParts(timestamp);
+  const get = (type: "year" | "month" | "day") => parts.find((part) => part.type === type)?.value;
+  return `${get("year")}-${get("month")}-${get("day")}`;
+}
+
+function bankingDate(original: string): string {
+  const value = Date.parse(`${original}T00:00:00Z`);
+  if (!Number.isFinite(value)) return original;
+  const weekday = new Date(value).getUTCDay();
+  const shift = weekday === 6 ? 2 : weekday === 0 ? 1 : 0;
+  return new Date(value + shift * dayMs).toISOString().slice(0, 10);
+}
+
+function calendarDaysBetween(start: string, end: string): number {
+  return (Date.parse(`${end}T00:00:00Z`) - Date.parse(`${start}T00:00:00Z`)) / dayMs;
+}
+
+let verifiedTime: { epochMs: number; monotonicMs: number } | undefined;
+
+async function syncChequeClock(signal: AbortSignal): Promise<boolean> {
+  const url = new URL(import.meta.env.BASE_URL, window.location.origin);
+  url.searchParams.set("fecha-servidor", String(performance.now()));
+  const response = await fetch(url, { method: "HEAD", cache: "no-store", signal });
+  const date = response.headers.get("date");
+  const epochMs = date ? Date.parse(date) : NaN;
+  if (!response.ok || !Number.isFinite(epochMs)) return false;
+  verifiedTime = { epochMs, monotonicMs: performance.now() };
+  return true;
+}
+
+function chequeToday(): string {
+  const now = verifiedTime
+    ? verifiedTime.epochMs + (performance.now() - verifiedTime.monotonicMs)
+    : Date.now();
+  return dateInParaguay(now);
 }
