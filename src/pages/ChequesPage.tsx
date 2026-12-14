@@ -109,6 +109,7 @@ export default function ChequesPage() {
   const [pageSize, setPageSize] = useState(50);
   const [page, setPage] = useState(1);
   const [selected, setSelected] = useState<Cheque | null>(null);
+  const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(() => new Set());
   const [confirmAction, setConfirmAction] = useState<ConfirmAction>(null);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [showCreateModal, setShowCreateModal] = useState(false);
@@ -215,6 +216,14 @@ export default function ChequesPage() {
     return sortCheques(rows, sort);
   }, [activeTab, bankFilter, fromDate, partyFilter, query, quickFilter, sort, statusFilter, tabCheques, toDate, today, workFilter]);
 
+  // Keep selections across pages and sort orders, not across changes of scope.
+  useEffect(() => {
+    setSelectedIds((current) => current.size ? new Set() : current);
+  }, [activeTab, bankFilter, fromDate, partyFilter, query, quickFilter, statusFilter, toDate, workFilter]);
+
+  const selectedRows = useMemo(() => filtered.filter((cheque) => selectedIds.has(cheque.id)), [filtered, selectedIds]);
+  const totalSelected = useMemo(() => sumCheques(selectedRows), [selectedRows]);
+  const invalidRange = Boolean(fromDate && toDate && fromDate > toDate);
   const totalFiltered = useMemo(() => sumCheques(filtered), [filtered]);
   const averageFiltered = filtered.length ? totalFiltered / filtered.length : 0;
   const metrics = useMemo(() => getTabMetrics(tabCheques, activeTab, today), [activeTab, tabCheques, today]);
@@ -236,7 +245,17 @@ export default function ChequesPage() {
     setPage(1);
   }
 
+  function toggleCheque(id: string, checked: boolean) {
+    setSelectedIds((current) => {
+      const next = new Set(current);
+      if (checked) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  }
+
   function clearFilters() {
+    setSelectedIds(new Set());
     setQuery("");
     setStatusFilter("todos");
     setPartyFilter("");
@@ -485,16 +504,19 @@ export default function ChequesPage() {
           <Field label="Banco"><select className="field" value={bankFilter} onChange={(event) => { setBankFilter(event.target.value); setPage(1); }}><option value="">Todos</option>{options.banks.map((bank) => <option key={bank}>{bank}</option>)}</select></Field>
           <Field label="Orden por fecha"><select className="field" value={sort.key === "fechaVencimiento" ? sort.direction : ""} onChange={(event) => { if (event.target.value) setSort({ key: "fechaVencimiento", direction: event.target.value as SortDirection }); setPage(1); }}><option value="asc">De menor a mayor</option><option value="desc">De mayor a menor</option>{sort.key !== "fechaVencimiento" ? <option value="">Otro orden</option> : null}</select></Field>
         </div>
+        <div className="mt-2 grid min-w-0 grid-cols-2 gap-2">
+          <Field label="Vencimiento desde"><input className="field" type="date" value={fromDate} onChange={(event) => { setFromDate(event.target.value); setPage(1); }} /></Field>
+          <Field label="Vencimiento hasta"><input className="field" type="date" value={toDate} onChange={(event) => { setToDate(event.target.value); setPage(1); }} /></Field>
+        </div>
+        {invalidRange ? <p className="mt-2 text-xs font-semibold text-red-700" role="alert">La fecha «Hasta» debe ser igual o posterior a «Desde».</p> : null}
         <div className={`${filtersOpen ? "mt-3 grid" : "hidden"} gap-2 sm:grid-cols-2 xl:grid-cols-3`}>
-          <Field label="Fecha prevista desde"><input className="field" type="date" value={fromDate} onChange={(event) => { setFromDate(event.target.value); setPage(1); }} /></Field>
-          <Field label="Fecha prevista hasta"><input className="field" type="date" value={toDate} onChange={(event) => { setToDate(event.target.value); setPage(1); }} /></Field>
           <Field label="Estado">
-            <select className="field" value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)}>
+            <select className="field" value={statusFilter} onChange={(event) => { setStatusFilter(event.target.value); setPage(1); }}>
               {statusOptionsByTab[activeTab].map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
             </select>
           </Field>
           <Field label="Obra">
-            <select className="field" value={workFilter} onChange={(event) => setWorkFilter(event.target.value)}>
+            <select className="field" value={workFilter} onChange={(event) => { setWorkFilter(event.target.value); setPage(1); }}>
               <option value="">Todas</option>
               {options.works.map((value) => <option key={value} value={value}>{value}</option>)}
             </select>
@@ -502,7 +524,7 @@ export default function ChequesPage() {
           <Field label="Buscar">
             <label className="relative block">
               <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-next-muted" aria-hidden="true" />
-              <input className="field pl-9" placeholder="Nro, obra, banco, texto" value={query} onChange={(event) => setQuery(event.target.value)} />
+              <input className="field pl-9" placeholder="Nro, obra, banco, texto" value={query} onChange={(event) => { setQuery(event.target.value); setPage(1); }} />
             </label>
           </Field>
         </div>
@@ -538,12 +560,32 @@ export default function ChequesPage() {
       <section className="rounded-lg border border-slate-200 bg-white shadow-soft">
         <div className="flex flex-col justify-between gap-2 border-b border-slate-100 px-4 py-3 md:flex-row md:items-center">
           <div>
-            <p className="text-sm font-black text-next-text">{filtered.length} cheques encontrados</p>
-            <p className="text-xs font-semibold text-next-muted">Total filtrado: <span className="font-black text-next-blue">{formatCurrencyPYG(totalFiltered)}</span></p>
+            <p className="text-sm font-black text-next-text" aria-live="polite">
+              {filtered.length} {filtered.length === 1 ? "cheque" : "cheques"} en el listado · <span className="text-next-blue">{formatCurrencyPYG(totalFiltered)}</span>
+            </p>
           </div>
           <p className="text-xs font-semibold text-next-muted">
             Promedio: {formatCurrencyPYG(averageFiltered)} · Pagina {page} de {totalPages}
           </p>
+        </div>
+
+        <div className="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-4 py-2 lg:static">
+          <p className="text-sm font-semibold text-next-text" role="status">
+            {selectedRows.length ? (
+              <>{selectedRows.length} {selectedRows.length === 1 ? "cheque marcado" : "cheques marcados"} · <strong className="text-next-blue">{formatCurrencyPYG(totalSelected)}</strong></>
+            ) : "Marcá los cheques que quieras sumar."}
+          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <button className="min-h-9 rounded-md border border-slate-200 bg-white px-3 text-xs font-bold text-next-blue disabled:opacity-50" type="button"
+              disabled={filtered.length === selectedRows.length} onClick={() => setSelectedIds(new Set(filtered.map((cheque) => cheque.id)))}>
+              Marcar todo el listado
+            </button>
+            {selectedRows.length ? (
+              <button className="min-h-9 rounded-md px-3 text-xs font-bold text-next-muted" type="button" onClick={() => setSelectedIds(new Set())}>
+                Quitar selección
+              </button>
+            ) : null}
+          </div>
         </div>
 
         <div className="hidden overflow-x-auto lg:block">
@@ -551,6 +593,7 @@ export default function ChequesPage() {
             <table className={`w-full border-collapse text-xs ${density === "compacta" ? "cheque-table-compact" : "cheque-table-comfy"}`}>
               <thead className="sticky top-0 z-10 bg-slate-50 text-[11px] font-black uppercase text-next-muted shadow-[0_1px_0_rgba(148,163,184,0.35)]">
                 <tr>
+                  <th scope="col"><span className="sr-only">Marcar para sumar</span></th>
                   <SortableTh label="Emisión" sortKey="fechaEmision" activeSort={sort} onSort={toggleSort} />
                   <SortableTh label="Nro de cheque" sortKey="numero" activeSort={sort} onSort={toggleSort} />
                   <SortableTh label={activeTab === "emitido" ? "Débito previsto" : "Cobro previsto"} sortKey="fechaVencimiento" activeSort={sort} onSort={toggleSort} />
@@ -569,6 +612,8 @@ export default function ChequesPage() {
                     key={cheque.id}
                     activeTab={activeTab}
                     cheque={cheque}
+                    marked={selectedIds.has(cheque.id)}
+                    onMark={(checked) => toggleCheque(cheque.id, checked)}
                     density={density}
                     onDetail={() => setSelected(cheque)}
                     onNavigate={navigate}
@@ -586,6 +631,8 @@ export default function ChequesPage() {
               key={cheque.id}
               activeTab={activeTab}
               cheque={cheque}
+              marked={selectedIds.has(cheque.id)}
+              onMark={(checked) => toggleCheque(cheque.id, checked)}
               onDetail={() => setSelected(cheque)}
               onNavigate={navigate}
               onRequestStatus={requestStatusChange}
@@ -602,7 +649,9 @@ export default function ChequesPage() {
         ) : null}
 
         <div className="flex flex-col justify-between gap-3 border-t border-slate-100 px-4 py-3 text-xs font-semibold text-next-muted sm:flex-row sm:items-center">
-          <span>Cantidad: {filtered.length} · Suma total: {formatCurrencyPYG(totalFiltered)}</span>
+          <span>{selectedRows.length
+            ? `${selectedRows.length} en selección · Suma: ${formatCurrencyPYG(totalSelected)}`
+            : `Cantidad: ${filtered.length} · Suma del listado: ${formatCurrencyPYG(totalFiltered)}`}</span>
           <div className="flex items-center gap-2">
             <button className="h-8 rounded-md border border-slate-200 px-3 font-black disabled:opacity-50" type="button" disabled={page <= 1} onClick={() => setPage((current) => Math.max(1, current - 1))}>Anterior</button>
             <button className="h-8 rounded-md border border-slate-200 px-3 font-black disabled:opacity-50" type="button" disabled={page >= totalPages} onClick={() => setPage((current) => Math.min(totalPages, current + 1))}>Siguiente</button>
@@ -663,6 +712,8 @@ export default function ChequesPage() {
 function ChequeRow({
   activeTab,
   cheque,
+  marked,
+  onMark,
   density,
   onDetail,
   onNavigate,
@@ -670,13 +721,16 @@ function ChequeRow({
 }: {
   activeTab: ActiveTab;
   cheque: Cheque;
+  marked: boolean;
+  onMark: (checked: boolean) => void;
   density: Density;
   onDetail: () => void;
   onNavigate: (path: string) => void;
   onRequestStatus: (cheque: Cheque, nextStatus: ChequeStatus) => void;
 }) {
   return (
-    <tr className={`${rowTone(cheque)} border-b border-slate-100 text-next-text`}>
+    <tr className={`${marked ? "bg-sky-50" : rowTone(cheque)} border-b border-slate-100 text-next-text`}>
+      <td><ChequeCheckbox cheque={cheque} marked={marked} onMark={onMark} /></td>
       <td className="whitespace-nowrap font-bold">{formatDisplayDate(cheque.fechaEmisionCheque)}</td>
       <td className="whitespace-nowrap font-black">{cheque.numeroCheque || "Sin número"}</td>
       <td className="whitespace-nowrap font-bold">{formatDisplayDate(getChequeDueDate(cheque))}</td>
@@ -705,18 +759,22 @@ function ChequeRow({
 function ChequeCard({
   activeTab,
   cheque,
+  marked,
+  onMark,
   onDetail,
   onNavigate,
   onRequestStatus
 }: {
   activeTab: ActiveTab;
   cheque: Cheque;
+  marked: boolean;
+  onMark: (checked: boolean) => void;
   onDetail: () => void;
   onNavigate: (path: string) => void;
   onRequestStatus: (cheque: Cheque, nextStatus: ChequeStatus) => void;
 }) {
   return (
-    <article className="rounded-md border border-slate-200 bg-white p-3">
+    <article className={`rounded-md border p-3 ${marked ? "border-next-blue bg-sky-50" : "border-slate-200 bg-white"}`}>
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <h3 className="mt-1 truncate text-base font-black text-next-text">{cheque.terceroNombre}</h3>
@@ -729,10 +787,27 @@ function ChequeCard({
         <MobileLine label="Emisión" value={formatDisplayDate(cheque.fechaEmisionCheque)} />
         <MobileLine label={isChequeClosed(cheque) ? "Estado" : "Vencimiento"} value={<DueLabel cheque={cheque} />} />
       </div>
-      <div className="mt-3">
+      <div className="mt-3 flex items-center justify-between gap-3">
+        <ChequeCheckbox cheque={cheque} marked={marked} onMark={onMark} showLabel />
         <button className="text-sm font-semibold text-next-blue" type="button" onClick={onDetail}>Ver detalle</button>
       </div>
     </article>
+  );
+}
+
+function ChequeCheckbox({ cheque, marked, onMark, showLabel = false }: {
+  cheque: Cheque;
+  marked: boolean;
+  onMark: (checked: boolean) => void;
+  showLabel?: boolean;
+}) {
+  return (
+    <label className={`inline-flex cursor-pointer items-center gap-2 text-sm font-semibold text-next-text ${showLabel ? "min-h-11" : "min-h-7"}`}>
+      <input type="checkbox" checked={marked} onChange={(event) => onMark(event.target.checked)}
+        className="h-5 w-5 shrink-0 accent-next-blue"
+        aria-label={`Marcar para sumar: ${cheque.terceroNombre}, ${formatDisplayDate(getChequeDueDate(cheque))}, ${formatCurrencyPYG(cheque.monto)}`} />
+      {showLabel ? "Marcar para sumar" : null}
+    </label>
   );
 }
 
