@@ -1,5 +1,5 @@
 import InstallationLogisticsPanel from "./components/installations/InstallationLogisticsPanel";
-import { Navigate, Route, Routes } from "react-router-dom";
+import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { lazy, Suspense, type ReactElement } from "react";
 import AppLayout from "./components/layout/AppLayout";
 import { AuthProvider, useAuth } from "./context/AuthContext";
@@ -54,10 +54,12 @@ function AppRoutes() {
       <Route path="/fiscalizador" element={<SupervisorPage />} />
       <Route path="/fiscalizadores" element={<SupervisorPage />} />
       <Route path="/supervisor" element={<SupervisorPage />} />
-      <Route path="/taller" element={<Navigate to="/produccion" replace />} />
+      <Route path="/taller" element={<InternalAlias to="/produccion" />} />
 
       {!isAuthenticated ? (
-        <Route path="*" element={<Navigate to="/login" replace />} />
+        // Keep the protected deep link while signing in. After authentication
+        // the same URL is matched again, with all existing role guards intact.
+        <Route path="*" element={<LoginPage />} />
       ) : authenticatedWithoutProfile ? (
         <Route path="*" element={<MissingProfilePage onLogout={logout} />} />
       ) : (
@@ -70,13 +72,13 @@ function AppRoutes() {
             <Route index element={<Navigate to={operationalHome} replace />} />
             <Route path="/control" element={<ModuleGuard moduleName="control"><DashboardPage /></ModuleGuard>} />
             <Route path="/vista-interactiva" element={<ModuleGuard moduleName="control"><Suspense fallback={<p role="status" className="p-6 text-sm text-next-muted">Cargando Vista Interactiva…</p>}><InteractiveFacilityView /></Suspense></ModuleGuard>} />
-            <Route path="/dashboard" element={<Navigate to="/control" replace />} />
+            <Route path="/dashboard" element={<InternalAlias to="/control" />} />
             <Route path="/clientes" element={<ModuleGuard moduleName="clientes"><CrmPage /></ModuleGuard>} />
-            <Route path="/crm" element={<Navigate to="/clientes" replace />} />
-            <Route path="/crm-obras" element={<Navigate to="/clientes" replace />} />
+            <Route path="/crm" element={<InternalAlias to="/clientes" />} />
+            <Route path="/crm-obras" element={<InternalAlias to="/clientes" />} />
             <Route path="/avance-obras" element={<ModuleGuard moduleName="avance_obras"><ProjectControlPage /></ModuleGuard>} />
             <Route path="/avance-obras/:obraId" element={<ModuleGuard moduleName="avance_obras"><ProjectControlPage /></ModuleGuard>} />
-            <Route path="/obras" element={<Navigate to="/avance-obras" replace />} />
+            <Route path="/obras" element={<InternalAlias to="/avance-obras" />} />
             <Route path="/finanzas-obras" element={<ModuleGuard moduleName="finanzas_obras"><FinancesPage /></ModuleGuard>} />
             <Route path="/finanzas-obras/:obraId" element={<ModuleGuard moduleName="finanzas_obras"><FinancesPage /></ModuleGuard>} />
             <Route path="/presupuestos" element={<ModuleGuard moduleName="presupuestos"><PlaceholderPage title="Presupuestos" /></ModuleGuard>} />
@@ -86,7 +88,7 @@ function AppRoutes() {
               path="/cheques"
               element={canManageFinancesForUser(profile) ? <ModuleGuard moduleName="cheques"><ChequesPage /></ModuleGuard> : <NoPermissionPage />}
             />
-            <Route path="/cobros" element={<Navigate to="/cheques" replace />} />
+            <Route path="/cobros" element={<InternalAlias to="/cheques" />} />
             <Route path="/proveedores" element={<ModuleGuard moduleName="proveedores"><SuppliersPage /></ModuleGuard>} />
             <Route path="/tareas" element={<ModuleGuard moduleName="tareas"><TasksPage /></ModuleGuard>} />
             <Route path="/instalaciones" element={<ModuleGuard moduleName="instalaciones"><AdminInstallationsPage /></ModuleGuard>} />
@@ -103,6 +105,11 @@ function AppRoutes() {
       )}
     </Routes>
   );
+}
+
+function InternalAlias({ to }: { to: string }) {
+  const { search, hash } = useLocation();
+  return <Navigate to={{ pathname: to, search, hash }} replace />;
 }
 
 function ModuleGuard({ children, moduleName }: { children: ReactElement; moduleName: Parameters<typeof canViewModule>[1] }) {

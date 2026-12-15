@@ -33,7 +33,6 @@ import type {
 } from "../types";
 import { exportWorkbookToExcel, type ExcelSheet } from "../utils/excel";
 import {
-  formatCompactGuarani,
   formatCurrencyPYG,
   formatDateShort,
   formatDateTime,
@@ -859,11 +858,11 @@ function FinancialWorkRow({
         <p className="mt-0.5 truncate text-[10px] font-semibold text-next-muted xl:text-[11px]">{formatDateShort(obra.fechaComprometida ?? obra.fechaEntrega)}</p>
       </div>
       <p className="min-w-0 truncate font-semibold text-next-muted" title={obra.cliente}>{obra.cliente}</p>
-      <p className="text-right font-black text-next-text">{formatCompactGuarani(totals.totalContratado)}</p>
-      <p className="text-right font-black text-next-green">{formatCompactGuarani(totals.ingresos)}</p>
-      <p className="text-right font-black text-next-red">{formatCompactGuarani(totals.egresos)}</p>
-      <p className={`text-right font-black ${totals.resultado >= 0 ? "text-next-green" : "text-next-red"}`}>{formatCompactGuarani(totals.resultado)}</p>
-      <p className="text-right font-black text-next-orange">{formatCompactGuarani(totals.saldo)}</p>
+      <p className="text-right font-black text-next-text">{formatCurrencyPYG(totals.totalContratado)}</p>
+      <p className="text-right font-black text-next-green">{formatCurrencyPYG(totals.ingresos)}</p>
+      <p className="text-right font-black text-next-red">{formatCurrencyPYG(totals.egresos)}</p>
+      <p className={`text-right font-black ${totals.resultado >= 0 ? "text-next-green" : "text-next-red"}`}>{formatCurrencyPYG(totals.resultado)}</p>
+      <p className="text-right font-black text-next-orange">{formatCurrencyPYG(totals.saldo)}</p>
       <div className="min-w-0">
         <StatusBadge label={formatCompactFinancialStatus(totals.status)} status={badgeForFinancial(totals.status)} title={formatFinancialStatus(totals.status)} />
       </div>
@@ -913,11 +912,11 @@ function FinancialWorkCard({ obra, movements, onOpen }: { obra: Obra; movements:
           </div>
 
           <div className="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-5">
-            <FinanceCardMetric label="Presupuesto" value={formatCompactGuarani(totals.totalContratado)} />
-            <FinanceCardMetric label="Ingresado" value={formatCompactGuarani(totals.ingresos)} tone="green" />
-            <FinanceCardMetric label="Egresado" value={formatCompactGuarani(totals.egresos)} tone="red" />
-            <FinanceCardMetric label="Resultado" value={formatCompactGuarani(totals.resultado)} tone={totals.resultado >= 0 ? "green" : "red"} />
-            <FinanceCardMetric label="Saldo pendiente" value={formatCompactGuarani(totals.saldo)} tone="orange" />
+            <FinanceCardMetric label="Presupuesto" value={formatCurrencyPYG(totals.totalContratado)} />
+            <FinanceCardMetric label="Ingresado" value={formatCurrencyPYG(totals.ingresos)} tone="green" />
+            <FinanceCardMetric label="Egresado" value={formatCurrencyPYG(totals.egresos)} tone="red" />
+            <FinanceCardMetric label="Resultado" value={formatCurrencyPYG(totals.resultado)} tone={totals.resultado >= 0 ? "green" : "red"} />
+            <FinanceCardMetric label="Saldo pendiente" value={formatCurrencyPYG(totals.saldo)} tone="orange" />
           </div>
 
           <div className="mt-5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -954,7 +953,7 @@ function FinanceCardMetric({
   return (
     <div className="min-w-0 rounded-md bg-next-bg px-3 py-3">
       <p className="text-[11px] font-black uppercase text-next-muted">{label}</p>
-      <p className={`mt-1 truncate text-base font-black ${toneClasses[tone]}`}>{value}</p>
+      <p className={`mt-1 break-words text-base font-black tabular-nums ${toneClasses[tone]}`}>{value}</p>
     </div>
   );
 }

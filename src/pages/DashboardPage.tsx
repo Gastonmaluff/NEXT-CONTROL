@@ -17,9 +17,9 @@ import StatusBadge, { type BadgeStatus } from "../components/ui/StatusBadge";
 import NewWorkWizard from "../components/work/NewWorkWizard";
 import { useAuth } from "../context/AuthContext";
 import {
-  getCobrosByObra,
+  getControlCobros,
   getCheques,
-  getMovementsByWork,
+  getControlMovements,
   getCuadrillas,
   getObras,
 } from "../lib/firestore";
@@ -42,9 +42,16 @@ export default function DashboardPage() {
   const [cuadrillas, setCuadrillas] = useState<Cuadrilla[]>([]);
   const [movements, setMovements] = useState<FinancialMovement[]>([]); const [cheques, setCheques] = useState<Cheque[]>([]); const [forecasts, setForecasts] = useState<CashForecast[]>([]);
   const [installationUnits, setInstallationUnits] = useState<InstallationUnit[]>([]); const [weekStartsOn, setWeekStartsOn] = useState(1);
-  const [financeError, setFinanceError] = useState(""); const [installError, setInstallError] = useState("");
-  const [financeReady, setFinanceReady] = useState(false); const [installReady, setInstallReady] = useState(false);
-  const [loading, setLoading] = useState(true);
+  const [cashSourcesReady, setCashSourcesReady] = useState(false);
+  const [movementsReady, setMovementsReady] = useState(false);
+  const [cashSourcesError, setCashSourcesError] = useState("");
+  const [movementsError, setMovementsError] = useState("");
+  const [installReady, setInstallReady] = useState(false);
+  const [installError, setInstallError] = useState("");
+  const [worksReady, setWorksReady] = useState(false);
+  const [crewReady, setCrewReady] = useState(false);
+  const [crewError, setCrewError] = useState("");
+  const [receiptError, setReceiptError] = useState("");
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const [newWorkOpen, setNewWorkOpen] = useState(false);
@@ -52,43 +59,68 @@ export default function DashboardPage() {
   const [openMetric, setOpenMetric] = useState<DashboardMetric | null>(null); const [actualMetric, setActualMetric] = useState<ActualMetric | null>(null);
   const [selectedMonth, setSelectedMonth] = useState(() => getCurrentDashboardMonth());
 
-  useEffect(() => {
-    async function load() {
-      setLoading(true);
-      try {
-        const loadedObras = await getObras();
-        const loadedCobros = (await Promise.all(
-          loadedObras.map((obra) => getCobrosByObra(obra.id))
-        )).flat();
-        setObras(loadedObras);
-        setCobros(loadedCobros);
-        setCuadrillas(await getCuadrillas());
-      } catch (loadError) {
-        setError(loadError instanceof Error ? loadError.message : "No se pudo cargar el dashboard.");
-      } finally {
-        setLoading(false);
-      }
-    }
+  const profileId = profile?.uid;
+  const profileRole = profile?.role;
+  const financesAllowed = canManageFinancesForUser(profile) && canViewFinancials(profile);
+  const installationsAllowed = profile?.active && profileRole === "admin";
+  const financeError = !financesAllowed ? "Tu usuario no tiene acceso a estos datos financieros." : cashSourcesError || movementsError || error;
+  const installationError = installationsAllowed ? installError : "El resumen completo de instalaciones requiere acceso de administrador.";
+  const financeReady = financesAllowed && cashSourcesReady && movementsReady && worksReady;
 
-    load();
+  // Do not hold up the screen or the other independent requests while works load.
+  useEffect(() => {
+    let cancelled = false;
+    void getObras()
+      .then(items => { if (!cancelled) { setObras(items); setWorksReady(true); } })
+      .catch(e => { if (!cancelled) setError(controlError(e, "No se pudieron cargar las obras.")); });
+    void getCuadrillas()
+      .then(items => { if (!cancelled) { setCuadrillas(items); setCrewReady(true); } })
+      .catch(e => { if (!cancelled) setCrewError(controlError(e, "No se pudieron cargar las cuadrillas.")); });
+    return () => { cancelled = true; };
   }, []);
 
   useEffect(() => {
-    if (!profile?.active || !obras.length && loading) return;
+    if (!worksReady) return;
     let cancelled = false;
-    setFinanceReady(false); setInstallReady(false); setFinanceError(""); setInstallError("");
-    if (canManageFinancesForUser(profile) && canViewFinancials(profile)) {
-      void Promise.all([Promise.all(obras.map(work => getMovementsByWork(work.id))).then(values => values.flat()), getCheques(), loadCashForecast(profile)])
-        .then(([items, checks, plans]) => { if (!cancelled) { setMovements(items); setCheques(checks); setForecasts(plans); setFinanceReady(true); } })
-        .catch(e => { if (!cancelled) setFinanceError(e instanceof Error ? e.message : "No se pudieron cargar los datos financieros."); });
-    } else setFinanceError("Tu usuario no tiene acceso a estos datos financieros.");
-    if (profile.role === "admin") {
+    const ids = obras.map(work => work.id);
+    setReceiptError("");
+    void getControlCobros(ids)
+      .then(items => { if (!cancelled) setCobros(items); })
+      .catch(e => { if (!cancelled) setReceiptError(controlError(e, "No se pudieron consultar los cobros históricos.")); });
+
+    setMovementsReady(false);
+    setMovementsError("");
+    if (financesAllowed) {
+      void getControlMovements(ids)
+        .then(items => { if (!cancelled) { setMovements(items); setMovementsReady(true); } })
+        .catch(e => { if (!cancelled) setMovementsError(controlError(e, "No se pudieron cargar los movimientos financieros.")); });
+    }
+    return () => { cancelled = true; };
+  }, [obras, worksReady, profileId, financesAllowed]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setCashSourcesReady(false);
+    setCashSourcesError("");
+    if (profile && financesAllowed) {
+      void Promise.all([getCheques(), loadCashForecast(profile)])
+        .then(([checks, plans]) => { if (!cancelled) { setCheques(checks); setForecasts(plans); setCashSourcesReady(true); } })
+        .catch(e => { if (!cancelled) setCashSourcesError(controlError(e, "No se pudieron cargar los datos financieros.")); });
+    }
+    return () => { cancelled = true; };
+  }, [profileId, profileRole, financesAllowed]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setInstallReady(false);
+    setInstallError("");
+    if (profile && installationsAllowed) {
       void Promise.all([loadInstallationUnits(profile), loadInstallationGoals()])
         .then(([items, goals]) => { if (!cancelled) { setInstallationUnits(items); setWeekStartsOn(goals.weekStartsOn ?? 1); setInstallReady(true); } })
-        .catch(e => { if (!cancelled) setInstallError(e instanceof Error ? e.message : "No se pudieron cargar las instalaciones."); });
-    } else setInstallError("El resumen completo de instalaciones requiere acceso de administrador.");
+        .catch(e => { if (!cancelled) setInstallError(controlError(e, "No se pudieron cargar las instalaciones.")); });
+    }
     return () => { cancelled = true; };
-  }, [profile?.uid, profile?.role, profile?.active, profile?.permissions?.canViewFinancials, obras, loading]);
+  }, [profileId, installationsAllowed]);
   const today = businessDay();
   const cash = useMemo(() => getCashLines(movements, cheques, today), [movements, cheques, today]);
   const monthCash = cash.lines.filter(line => line.date.slice(0, 7) === selectedMonth);
@@ -103,8 +135,10 @@ export default function DashboardPage() {
   const validatedUnits = getCompletedInstallationUnits(installationUnits, "validado", week.start, week.end);
   const completedUnits = validatedUnits.filter(unit => unit.measure === "m2");
   const installedM2 = completedUnits.reduce((sum, unit) => sum + unit.value, 0);
-  const financialValue = (value: number) => financeReady ? formatCurrencyPYG(value) : "No disponible";
-  const installationValue = installReady ? `${installedM2.toLocaleString("es-PY", {maximumFractionDigits: 2})} m²` : "No disponible";
+  const financeStatus = financeError ? "No disponible" : "Cargando…";
+  const financialValue = (value: number) => financeReady ? formatCurrencyPYG(value) : financeStatus;
+  const installationValue = installReady ? `${installedM2.toLocaleString("es-PY", {maximumFractionDigits: 2})} m²` : installationError ? "No disponible" : "Cargando…";
+  const worksValue = (value: string) => worksReady ? value : error ? "No disponible" : "Cargando…";
   const metrics = useMemo(() => {
     const activeObras = obras.filter((obra) => !["Finalizada", "Cobrado"].includes(obra.estado));
     const monthlyTotals = calculateMonthlyDashboardTotals(obras, cobros, selectedMonth);
@@ -151,10 +185,6 @@ export default function DashboardPage() {
     .sort((a, b) => a.fechaEntrega.localeCompare(b.fechaEntrega))
     .slice(0, 3);
 
-  if (loading) {
-    return <StateCard text="Cargando control..." />;
-  }
-
   return (
     <div className="space-y-6">
       <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-end">
@@ -167,7 +197,7 @@ export default function DashboardPage() {
         <p className="max-w-xl text-sm font-medium leading-6 text-next-muted">
           Centro de control gerencial para obras, finanzas, produccion e instalaciones.
         </p>
-        {canCreateWork(profile) ? (
+        {worksReady && canCreateWork(profile) ? (
           <button className="h-11 rounded-md bg-next-blue px-4 text-sm font-black text-white" type="button" onClick={() => setNewWorkOpen(true)}>
             Nueva obra
           </button>
@@ -179,6 +209,7 @@ export default function DashboardPage() {
           {error}
         </div>
       ) : null}
+      {receiptError ? <p role="status" className="text-sm text-next-muted">Cobros históricos: {receiptError}</p> : null}
       {message ? (
         <div className="rounded-lg border border-green-100 bg-green-50 px-4 py-3 text-sm font-semibold text-next-green">
           {message}
@@ -207,40 +238,40 @@ export default function DashboardPage() {
       </div>
 
       <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <KpiCard label="Ventas del mes" value={formatCurrencyPYG(metrics.totalMonto)} icon={Receipt} onClick={canViewFinancials(profile) ? () => setSalesOpen(true) : undefined} />
+        <KpiCard label="Ventas del mes" value={worksValue(formatCurrencyPYG(metrics.totalMonto))} icon={Receipt} onClick={worksReady && canViewFinancials(profile) ? () => setSalesOpen(true) : undefined} />
         <KpiCard label="Cobrado del mes" value={financialValue(metrics.totalCobrado)} icon={Receipt} tone="green" onClick={canViewFinancials(profile) ? () => setActualMetric("receipts") : undefined} />
-        <KpiCard label="Cuentas por cobrar" value={formatCurrencyPYG(metrics.saldoPendiente)} icon={CalendarClock} tone="orange" onClick={canViewFinancials(profile) ? () => setOpenMetric("receivable") : undefined} />
-        <KpiCard label="Flujo previsto 30 días" value={!financeReady ? "No disponible" : forecast.lines.length ? formatCurrencyPYG(metrics.flujoProyectado) : forecast.issues.length ? "Revisar previsiones" : "Sin previsiones"} icon={BarChart3} onClick={canViewFinancials(profile) ? () => setActualMetric("forecast") : undefined} />
-        <KpiCard label="Obras atrasadas" value={`${metrics.atrasadas.length}`} icon={CalendarClock} tone="red" onClick={() => setOpenMetric("late")} />
-        <KpiCard label="Produccion pendiente" value={`${metrics.pendienteProduccion} obras`} icon={Factory} tone="orange" onClick={() => setOpenMetric("production")} />
+        <KpiCard label="Cuentas por cobrar" value={worksValue(formatCurrencyPYG(metrics.saldoPendiente))} icon={CalendarClock} tone="orange" onClick={worksReady && canViewFinancials(profile) ? () => setOpenMetric("receivable") : undefined} />
+        <KpiCard label="Flujo previsto 30 días" value={!financeReady ? financeStatus : forecast.lines.length ? formatCurrencyPYG(metrics.flujoProyectado) : forecast.issues.length ? "Revisar previsiones" : "Sin previsiones"} icon={BarChart3} onClick={canViewFinancials(profile) ? () => setActualMetric("forecast") : undefined} />
+        <KpiCard label="Obras atrasadas" value={worksValue(`${metrics.atrasadas.length}`)} icon={CalendarClock} tone="red" onClick={worksReady ? () => setOpenMetric("late") : undefined} />
+        <KpiCard label="Produccion pendiente" value={worksValue(`${metrics.pendienteProduccion} obras`)} icon={Factory} tone="orange" onClick={worksReady ? () => setOpenMetric("production") : undefined} />
         <KpiCard label="m² instalados esta semana" value={installationValue} icon={Truck} tone="green" onClick={() => setActualMetric("installed")} />
-        <KpiCard label="Resultado parcial por obra" value={!financeReady ? "No disponible" : availableResults.length ? formatCurrencyPYG(metrics.utilidadEstimada) : "Sin costos registrados"} icon={BarChart3} tone="green" onClick={canViewFinancials(profile) ? () => setActualMetric("profit") : undefined} />
+        <KpiCard label="Resultado parcial por obra" value={!financeReady ? financeStatus : availableResults.length ? formatCurrencyPYG(metrics.utilidadEstimada) : "Sin costos registrados"} icon={BarChart3} tone="green" onClick={canViewFinancials(profile) ? () => setActualMetric("profit") : undefined} />
         <KpiCard label="Caja neta del mes" value={financialValue(income - expense)} icon={BarChart3} onClick={canViewFinancials(profile) ? () => setActualMetric("cash") : undefined} />
       </section>
 
       {financeReady && (cash.issues.length > 0 || monthlyReceipts.length > 0 || forecast.issues.length > 0 || forecast.overdue.length > 0 || workResults.some(item => !item.available)) && <p className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">Algunos datos requieren revisión o están incompletos. Abrí los indicadores para ver qué registros faltan o no se sumaron.</p>}
 
       {salesOpen && canViewFinancials(profile) && <MonthlySalesDialog month={selectedMonth} works={monthlySalesWorks} total={metrics.totalMonto} canOpenWork={canViewModule(profile, "finanzas_obras")} error={error} onClose={() => setSalesOpen(false)} />}
-      {actualMetric && (actualMetric === "installed" || canViewFinancials(profile)) && <ActualMetricDialog kind={actualMetric} month={selectedMonth} today={today} works={obras} canOpenFinance={canViewModule(profile, "finanzas_obras")} cash={cash} monthCash={monthCash} income={income} expense={expense} forecast={forecast} forecastIncome={forecastIncome} forecastExpense={forecastExpense} workResults={workResults} completedUnits={completedUnits} nonAreaCount={validatedUnits.length - completedUnits.length} installedM2={installedM2} week={week} financeReady={financeReady} financeError={financeError} installReady={installReady} installError={installError} legacyCount={monthlyReceipts.length} onClose={() => setActualMetric(null)} onCreateForecast={async (data, id) => { if (!profile) throw new Error("Falta el usuario."); await createCashForecast(profile, data, id); setForecasts(await loadCashForecast(profile)); }} onRetireForecast={async id => { if (!profile) throw new Error("Falta el usuario."); await retireCashForecast(profile, id); setForecasts(await loadCashForecast(profile)); }} />}
+      {actualMetric && (actualMetric === "installed" || canViewFinancials(profile)) && <ActualMetricDialog kind={actualMetric} month={selectedMonth} today={today} works={obras} canOpenFinance={canViewModule(profile, "finanzas_obras")} cash={cash} monthCash={monthCash} income={income} expense={expense} forecast={forecast} forecastIncome={forecastIncome} forecastExpense={forecastExpense} workResults={workResults} completedUnits={completedUnits} nonAreaCount={validatedUnits.length - completedUnits.length} installedM2={installedM2} week={week} financeReady={financeReady} financeError={financeError} installReady={installReady} installError={installationError} legacyCount={monthlyReceipts.length} onClose={() => setActualMetric(null)} onCreateForecast={async (data, id) => { if (!profile) throw new Error("Falta el usuario."); await createCashForecast(profile, data, id); setForecasts(await loadCashForecast(profile)); }} onRetireForecast={async id => { if (!profile) throw new Error("Falta el usuario."); await retireCashForecast(profile, id); setForecasts(await loadCashForecast(profile)); }} />}
       {openMetric && (!["receipts", "receivable", "forecast", "profit"].includes(openMetric) || canViewFinancials(profile)) && <DashboardMetricDialog kind={openMetric} month={selectedMonth} works={obras} receipts={monthlyReceipts} installedEntries={[]} totalReceipts={metrics.totalCobrado} totalReceivable={metrics.saldoPendiente} totalInstalled={metrics.m2InstaladosSemana} canOpenFinance={canViewFinancials(profile) && canViewModule(profile, "finanzas_obras")} canOpenWork={canViewModule(profile, "avance_obras")} error={error} onClose={() => setOpenMetric(null)} />}
 
 
       <section className="grid gap-5 xl:grid-cols-2">
         <DataCard title="Avance operativo" subtitle="Fiscalizacion, produccion, instalacion y cuadrillas.">
           <div className="grid gap-3 sm:grid-cols-2">
-            <Metric label="Obras atrasadas" value={`${metrics.atrasadas.length}`} />
+            <Metric label="Obras atrasadas" value={worksValue(`${metrics.atrasadas.length}`)} />
             <Metric label="m² instalados esta semana" value={installationValue} />
-            <Metric label="Produccion pendiente" value={`${metrics.pendienteProduccion} obras`} />
-            <Metric label="Cuadrillas activas" value={`${cuadrillas.filter((crew) => crew.estado !== "Disponible").length}`} />
+            <Metric label="Produccion pendiente" value={worksValue(`${metrics.pendienteProduccion} obras`)} />
+            <Metric label="Cuadrillas activas" value={crewReady ? `${cuadrillas.filter((crew) => crew.estado !== "Disponible").length}` : crewError ? "No disponible" : "Cargando…"} />
           </div>
         </DataCard>
 
         <DataCard title="Finanzas" subtitle="Caja, rentabilidad y margen por obra.">
           <div className="grid gap-3 sm:grid-cols-2">
-            <Metric label="Ventas del mes" value={formatCurrencyPYG(metrics.totalMonto)} />
+            <Metric label="Ventas del mes" value={worksValue(formatCurrencyPYG(metrics.totalMonto))} />
             <Metric label="Cobrado del mes" value={financialValue(metrics.totalCobrado)} />
-            <Metric label="Cuentas por cobrar" value={formatCurrencyPYG(metrics.saldoPendiente)} />
-            <Metric label="Obras con margen bajo" value={`${metrics.margenBajo}`} />
+            <Metric label="Cuentas por cobrar" value={worksValue(formatCurrencyPYG(metrics.saldoPendiente))} />
+            <Metric label="Obras con margen bajo" value={worksValue(`${metrics.margenBajo}`)} />
           </div>
         </DataCard>
       </section>
@@ -248,7 +279,7 @@ export default function DashboardPage() {
       <section className="grid gap-5 xl:grid-cols-[1.35fr_0.95fr]">
         <DataCard title="Obras por estado" subtitle="Distribucion operativa">
           <div className="space-y-5">
-            {statusRows.length ? (
+            {!worksReady ? <EmptyState text={error ? "No se pudieron cargar las obras." : "Cargando obras…"} /> : statusRows.length ? (
               statusRows.map((item) => (
                 <div key={item.label}>
                   <div className="mb-2 flex items-center justify-between gap-3">
@@ -272,6 +303,7 @@ export default function DashboardPage() {
 
         <DataCard title="Proximos vencimientos">
           <div className="space-y-4">
+            {!worksReady ? <EmptyState text={error ? "No se pudieron cargar las obras." : "Cargando obras…"} /> : null}
             {upcoming.map((obra) => (
               <div
                 key={obra.id}
@@ -292,7 +324,7 @@ export default function DashboardPage() {
 
       <section className="grid gap-5 xl:grid-cols-[1.2fr_0.8fr]">
         <DataCard title="Obras criticas">
-          <div className="overflow-x-auto">
+          {!worksReady ? <EmptyState text={error ? "No se pudieron cargar las obras." : "Cargando obras…"} /> : <div className="overflow-x-auto">
             <table className="w-full min-w-[560px] text-left text-sm">
               <thead className="text-xs uppercase text-next-muted">
                 <tr>
@@ -320,18 +352,19 @@ export default function DashboardPage() {
                   ))}
               </tbody>
             </table>
-          </div>
+          </div>}
         </DataCard>
 
         <DataCard title="Cuadrillas activas hoy">
           <div className="space-y-4">
+            {!crewReady ? <EmptyState text={crewError || "Cargando cuadrillas…"} /> : null}
             {cuadrillas.map((crew) => {
               const obra = obras.find((item) => item.id === crew.obraId);
               return (
                 <div key={crew.id} className="rounded-md border border-slate-100 px-3 py-3">
                   <p className="text-sm font-black text-next-text">{crew.nombre}</p>
                   <p className="mt-1 text-sm font-semibold text-next-muted">
-                    {obra?.nombre ?? "Sin obra asignada"}
+                    {obra?.nombre ?? (worksReady ? "Sin obra asignada" : error ? "Obra no disponible" : "Cargando obra…")}
                   </p>
                   <p className="mt-2 text-xs font-black uppercase text-next-blue">{crew.estado}</p>
                 </div>
@@ -375,12 +408,8 @@ function Metric({ label, value }: { label: string; value: string }) {
   );
 }
 
-function StateCard({ text }: { text: string }) {
-  return (
-    <div className="rounded-lg border border-slate-200 bg-white px-5 py-4 text-sm font-bold text-next-muted shadow-soft">
-      {text}
-    </div>
-  );
+function controlError(error: unknown, fallback: string) {
+  return error instanceof Error ? error.message : fallback;
 }
 
 function EmptyState({ text }: { text: string }) {
